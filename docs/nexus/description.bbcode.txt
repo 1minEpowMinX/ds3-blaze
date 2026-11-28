@@ -24,7 +24,7 @@ Tested over Radmin VPN between two PCs thousands of kilometers apart, on differe
 
 [size=6][b]Requirements[/b][/size]
 [list]
-[*]Dead Space 3 on PC for both players, launched through the EA App. Tested on the Steam version.[/*]
+[*]Each player's own copy of Dead Space 3 for PC, bought on Steam or in the EA App and launched through the EA App. Tested on the Steam version. Copies that bypass the EA App are not supported.[/*]
 [*]Both PCs in one VPN network. Tested with [url=https://www.radmin-vpn.com/]Radmin VPN[/url] (free); any VPN that puts both PCs on one subnet should do.[/*]
 [*]Administrator rights for one step: editing the [i]hosts[/i] file.[/*]
 [/list]
