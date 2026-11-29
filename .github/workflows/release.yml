@@ -2,7 +2,7 @@ name: Release draft
 
 # A tag v<version> matching ds3-blaze/Cargo.toml produces a draft release: the
 # archive from tools/package.ps1 with a signed build provenance attestation, and
-# notes rendered from cliff.toml, which open with the tag's annotation.
+# notes rendered from cliff.toml. tools/tag.ps1 creates the tag.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
@@ -29,12 +29,6 @@ jobs:
           # git-cliff reads the history between tags, which a shallow clone
           # does not carry.
           fetch-depth: 0
-      # On a tag push actions/checkout can leave the tag as a lightweight ref
-      # pointing at the commit, which drops the annotation the notes open with.
-      # Fetching the tag ref again restores the tag object.
-      - name: Fetch the annotated tag
-        shell: pwsh
-        run: git fetch --force origin "refs/tags/${env:GITHUB_REF_NAME}:refs/tags/${env:GITHUB_REF_NAME}"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
