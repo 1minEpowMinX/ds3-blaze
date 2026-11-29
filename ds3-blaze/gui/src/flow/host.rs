@@ -20,7 +20,8 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::time::Instant;
 
-/// Why the player can't go back while the server runs.
+/// Why the player can't go back while the server runs or the game goes to
+/// this PC.
 const STOP_FIRST: &str = "Stop hosting first";
 
 const NETWORK: usize = 0;
@@ -223,12 +224,11 @@ impl HostFlow {
     }
 
     /// Returns why the player can't go back to the start screen, `None`
-    /// while they can: a step runs, or the server runs and has to be
-    /// stopped first.
+    /// while they can: a step runs, or hosting has to be stopped first.
     pub fn stay(&self) -> Option<&'static str> {
         if self.busy() {
             Some(BUSY)
-        } else if self.serving() {
+        } else if self.hosting() {
             Some(STOP_FIRST)
         } else {
             None
@@ -239,7 +239,7 @@ impl HostFlow {
     pub fn exit(&self) -> Button {
         Button::elevated("Stop hosting", Click::RestoreHosts).disabled_by(if self.busy() {
             Some(BUSY)
-        } else if !self.serving() && self.steps[HOSTS].status == Status::Waiting {
+        } else if !self.hosting() {
             Some(NOTHING_TO_UNDO)
         } else {
             None
@@ -433,6 +433,12 @@ impl HostFlow {
     /// Returns whether the server runs.
     pub fn serving(&self) -> bool {
         self.ports.is_some()
+    }
+
+    /// Returns whether the server runs or the hosts file was touched, which
+    /// Stop hosting undoes.
+    fn hosting(&self) -> bool {
+        self.serving() || self.steps[HOSTS].status != Status::Waiting
     }
 
     /// Takes `input` at `now` and returns the work it asks for.
@@ -854,6 +860,24 @@ mod tests {
         idle.apply(HostInput::Click(Click::StartServer), Instant::now());
         assert_eq!(idle.stay(), Some(BUSY));
         assert_eq!(ready().stay(), Some(STOP_FIRST));
+    }
+
+    #[test]
+    fn back_waits_for_the_hosts_entry_of_a_server_that_did_not_start() {
+        let mut flow = flow();
+        let now = Instant::now();
+        flow.apply(HostInput::Click(Click::StartServer), now);
+        flow.apply(HostInput::Network(Ok(Network::default())), now);
+        flow.apply(HostInput::Hosts(Ok(State::EaServers)), now);
+        flow.apply(HostInput::Elevated(Ok(0)), now);
+        flow.apply(
+            HostInput::Hosts(Ok(State::Redirected(Ipv4Addr::LOCALHOST))),
+            now,
+        );
+        flow.apply(HostInput::Started(Err(io::Error::other("port taken"))), now);
+        assert!(!flow.serving());
+        assert_eq!(flow.stay(), Some(STOP_FIRST));
+        assert!(flow.exit().enabled());
     }
 
     #[test]
