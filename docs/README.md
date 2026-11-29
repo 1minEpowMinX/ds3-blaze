@@ -32,7 +32,7 @@ How ds3-blaze answers that research, and in what stages.
 
 | File | Contents |
 |---|---|
-| [network-checks.md](guides/network-checks.md) | Checking the network between players before launching the game |
+| [network-checks.md](guides/network-checks.md) | The window's network and server checks run by hand from the command line, for when the window is not enough |
 
 ## Images
 
@@ -44,4 +44,4 @@ How ds3-blaze answers that research, and in what stages.
 
 | File | Contents |
 |---|---|
-| [nexus/](nexus/description.bbcode.txt) | Text of the Nexus Mods page, in BBCode. It repeats the main path of "Running" in the top-level README, so a change to those commands goes into both |
+| [nexus/](nexus/description.bbcode.txt) | Text of the Nexus Mods page, in BBCode. Its "Installation", "Playing" and "Going back to EA's servers" repeat "Getting started" in the top-level README, since the page has to stand on its own, so a change to those sentences goes into both. It names no command, option or port: the window owns the procedure |
