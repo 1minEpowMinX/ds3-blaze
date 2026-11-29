@@ -1,8 +1,8 @@
 # Release notes rendered by git-cliff from the Conventional Commits history.
 #
-# The body opens with the message of the annotated release tag, which is the
-# human-written summary; every section below it is derived from the commits
-# since the previous tag. The release workflow renders it with --current;
+# Every section is derived from the commits since the previous tag; the tag's
+# own message, a plain-text list of the same commits written by tools/tag.ps1,
+# is not part of the notes. The release workflow renders it with --current;
 # `git cliff --unreleased` previews the next release locally.
 
 [changelog]
@@ -10,11 +10,6 @@ header = ""
 
 body = """
 {% set repo = "https://github.com/1minEpowMinX/ds3-blaze" %}\
-{# A lightweight tag has no message, and a tag annotated with nothing but its
-   own name carries no summary either. #}\
-{% if message and message | trim != version %}\
-{{ message | trim }}
-{% endif %}\
 {# Deployment prerequisites, collected from the Deploy: trailer of the commit
    that created each one. Each trailer stands alone in the rendered list, which
    is why the convention asks for a self-contained instruction. #}\
