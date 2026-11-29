@@ -14,6 +14,9 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::time::Instant;
 
+/// Why the player can't go back while the game goes to the host's PC.
+const DISCONNECT_FIRST: &str = "Disconnect first";
+
 const NETWORK: usize = 0;
 const HOSTS: usize = 1;
 const REACH: usize = 2;
@@ -169,7 +172,7 @@ impl GuestFlow {
     pub fn exit(&self) -> Button {
         Button::elevated("Disconnect", Click::RestoreHosts).disabled_by(if self.busy() {
             Some(BUSY)
-        } else if self.steps[HOSTS].status == Status::Waiting {
+        } else if !self.connected() {
             Some(NOTHING_TO_UNDO)
         } else {
             None
@@ -257,9 +260,21 @@ impl GuestFlow {
     }
 
     /// Returns why the player can't go back to the start screen, `None`
-    /// while they can.
+    /// while they can: a step runs, or the connection has to be ended first.
     pub fn stay(&self) -> Option<&'static str> {
-        self.busy().then_some(BUSY)
+        if self.busy() {
+            Some(BUSY)
+        } else if self.connected() {
+            Some(DISCONNECT_FIRST)
+        } else {
+            None
+        }
+    }
+
+    /// Returns whether Connect has touched the hosts file, which Disconnect
+    /// undoes.
+    fn connected(&self) -> bool {
+        self.steps[HOSTS].status != Status::Waiting
     }
 
     /// Returns whether every step is done, so the setup can fold into one
@@ -1090,6 +1105,13 @@ mod tests {
         );
         assert_eq!(flow.steps(), flow_at(now).steps(), "every step waits again");
         assert!(!flow.busy());
+        assert_eq!(flow.stay(), None);
+    }
+
+    #[test]
+    fn back_waits_for_a_disconnect() {
+        let flow = connected(Vec::new(), working());
+        assert_eq!(flow.stay(), Some(DISCONNECT_FIRST));
     }
 
     #[test]
@@ -1101,6 +1123,7 @@ mod tests {
         flow.apply(GuestInput::Hosts(Ok(State::Redirected(HOST))), now);
         assert_eq!(flow.steps()[HOSTS].status, Status::Failed);
         assert_eq!(flow.steps()[NETWORK].status, Status::Ok);
+        assert_eq!(flow.stay(), Some(DISCONNECT_FIRST));
     }
 
     #[test]
