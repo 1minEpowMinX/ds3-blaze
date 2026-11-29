@@ -7,6 +7,7 @@ use crate::flow::guest::{self, GuestAction, GuestFlow, GuestInput};
 use crate::flow::host::{HostAction, HostFlow, HostInput};
 use crate::flow::start::{self, Form, StartClick};
 use crate::flow::step::{Button, Click};
+use crate::levels::Levels;
 use crate::run;
 use crate::settings::{self, Mode, Settings};
 use crate::ui::{self as view, banner, row, session, theme};
@@ -482,7 +483,15 @@ impl App {
                 }
             }
             Mode::Host => {
-                let flow = HostFlow::new(own, name, self.settings.players.clone());
+                let levels = Levels::installed().unwrap_or_else(|error| {
+                    log::write(
+                        "window",
+                        &format!("progress shows as numbers, no level list: {error}"),
+                    );
+                    Levels::default()
+                });
+                let flow =
+                    HostFlow::new(own, name, self.settings.players.clone()).with_levels(levels);
                 Screen::Host {
                     folds: Folds::closed(flow.steps().len()),
                     flow: Box::new(flow),

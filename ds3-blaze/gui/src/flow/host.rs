@@ -8,6 +8,7 @@ use crate::flow::link::Link;
 use crate::flow::network::Network;
 use crate::flow::session::{self, PlayerRow, SessionView};
 use crate::flow::step::{self, BUSY, Button, Click, Detail, NOTHING_TO_UNDO, Status, Step};
+use crate::levels::Levels;
 use ds3_blaze_core::hosts::{self, State};
 use ds3_blaze_core::players::{Roster, check_nickname};
 use ds3_blaze_core::server::Ports;
@@ -168,6 +169,8 @@ pub struct HostFlow {
     log: VecDeque<String>,
     /// Why the name typed last for a player was refused.
     refused_name: Option<String>,
+    /// The game's level list.
+    levels: Levels,
 }
 
 impl HostFlow {
@@ -195,9 +198,16 @@ impl HostFlow {
             snapshot: Snapshot::default(),
             log: VecDeque::new(),
             refused_name: None,
+            levels: Levels::default(),
         };
         flow.draw_link(Instant::now());
         flow
+    }
+
+    /// Returns the flow naming restore points after `levels`.
+    pub fn with_levels(mut self, levels: Levels) -> HostFlow {
+        self.levels = levels;
+        self
     }
 
     /// Returns every step to waiting and forgets the guest and what the
@@ -353,12 +363,9 @@ impl HostFlow {
         };
         Some(SessionView {
             room: room_text,
-            progress: room.and_then(|room| room.checkpoint).map(|checkpoint| {
-                format!(
-                    "Chapter {}, restore point {}",
-                    checkpoint.chapter, checkpoint.restore_point
-                )
-            }),
+            progress: room
+                .and_then(|room| room.checkpoint.as_ref())
+                .map(|checkpoint| session::progress(checkpoint, &self.levels)),
             matchmaking: room.map(|room| {
                 if room.open_to_matchmaking {
                     "Open"
@@ -1253,6 +1260,7 @@ mod tests {
                     checkpoint: Some(Checkpoint {
                         chapter: 4,
                         restore_point: 2,
+                        id: "X_1".into(),
                     }),
                 }],
                 ..Snapshot::default()
@@ -1340,5 +1348,56 @@ mod tests {
             now,
         );
         assert_eq!(flow.steps()[HOSTS].status, Status::Failed);
+    }
+
+    /// Returns the progress a flow that knows `list` shows for a room at the
+    /// restore point `id`.
+    fn progress(list: &str, id: &str) -> Option<String> {
+        let mut flow = serving().with_levels(Levels::parse(list));
+        flow.apply(
+            HostInput::Snapshot(Snapshot {
+                rooms: vec![Room {
+                    id: 1,
+                    name: "room".into(),
+                    state: RoomState::InGame,
+                    open_to_matchmaking: false,
+                    capacity: 2,
+                    members: Vec::new(),
+                    checkpoint: Some(Checkpoint {
+                        chapter: 10,
+                        restore_point: 10,
+                        id: id.into(),
+                    }),
+                }],
+                ..Snapshot::default()
+            }),
+            Instant::now(),
+        );
+        flow.session().unwrap().progress
+    }
+
+    const LEVEL_LIST: &str = "/MAPNAME Ch01_lun_colony_(casual_suit)
+                              /CHECKPOINT
+                              sad_isaac X_1
+                              /LEVELEND
+";
+
+    #[test]
+    fn progress_names_a_listed_restore_point_and_its_level() {
+        assert_eq!(
+            progress(LEVEL_LIST, "X_1").as_deref(),
+            Some(
+                "Ch01 lun colony (casual suit)
+sad isaac"
+            )
+        );
+    }
+
+    #[test]
+    fn progress_numbers_a_restore_point_the_list_lacks() {
+        assert_eq!(
+            progress(LEVEL_LIST, "X_2").as_deref(),
+            Some("Chapter 10, restore point 10")
+        );
     }
 }

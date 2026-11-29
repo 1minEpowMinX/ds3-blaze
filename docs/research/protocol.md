@@ -57,6 +57,14 @@ A second player's join cannot be captured from EA's servers: co-op through EA do
 
 The protocol test (`ds3-blaze/diag/tests/protocol`) exercises all of this with a second client. In game with two PCs over VPN (log `ds3-blaze-20261125-021400.log`), quick match went through completely: the guest joined a public room through `startMatchmaking`, both sides reported a `CONNECTED` link in `updateMeshConnection`, the game ran for about six minutes, and both left through `removePlayer`. An EA App invite in the same run hung on `lookupUsers`, which had no handler yet; with the handler it goes through (see above). Before a two-PC run, check the network as described in [network-checks.md](../guides/network-checks.md).
 
+## Progress (2026-11-29)
+
+`GAME_CHECKPOINT` is two eight-digit hexadecimal numbers followed by an identifier, as in `0000000A0000000AXPRICE2063_52DBE2A_6FD66AD_v3`.
+
+- **Numbers.** `createGame` sends the same two as `chapterNumber` and `restorePointNumber`, and the local saves of both players hold the pair. They are internal: the prologue reports `1` and `10`, the first restore point after it `10` and `10`. Later `setGameAttributes` requests update `GAME_CHECKPOINT` and neither of those two attributes.
+- **Identifier.** The game's `bigfile0.viv` holds the list of levels in plain text: `/MAPNAME` opens a level, and each line of its `/CHECKPOINT` section is a restore point's name and identifier, up to `/LEVELEND`. Debug levels after the campaign's list some identifiers again. The identifier of a room not yet started, `_0000000_0000000_v3` after one letter, is not listed.
+- **Finding the list.** The archive starts with `BIGH`, a size, the number of entries and the header's size, followed by one entry per file: offset, length and name hash, the numbers big-endian. `gui/src/levels.rs` names the list's hash.
+
 ## DLC (2026-11-24)
 
 The server does not report DLC ownership; the online pass is the only entitlement the game needs from Blaze.

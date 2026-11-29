@@ -97,8 +97,8 @@ fn tiles(ui: &mut egui::Ui, tiles: [(&str, Option<&str>); 3]) {
             ui.set_width(ui.available_width());
             let width = ui.available_width() / 3.0;
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.horizontal_top(|ui| {
-                for (index, (caption, value)) in tiles.into_iter().enumerate() {
+            let row = ui.horizontal_top(|ui| {
+                tiles.map(|(caption, value)| {
                     let tile = ui.allocate_ui_with_layout(
                         vec2(width, 0.0),
                         Layout::top_down(Align::Min),
@@ -117,16 +117,17 @@ fn tiles(ui: &mut egui::Ui, tiles: [(&str, Option<&str>); 3]) {
                                 });
                         },
                     );
-                    if index > 0 {
-                        let rect = tile.response.rect;
-                        ui.painter().vline(
-                            rect.left(),
-                            rect.y_range(),
-                            egui::Stroke::new(1.0, theme::LINE),
-                        );
-                    }
-                }
+                    tile.response.rect.left()
+                })
             });
+            // The lines span the whole row, whose height the tallest tile sets.
+            for &left in &row.inner[1..] {
+                ui.painter().vline(
+                    left,
+                    row.response.rect.y_range(),
+                    egui::Stroke::new(1.0, theme::LINE),
+                );
+            }
         });
 }
 

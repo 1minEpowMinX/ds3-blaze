@@ -1360,7 +1360,8 @@ mod tests {
             room.checkpoint,
             Some(Checkpoint {
                 chapter: 4,
-                restore_point: 11
+                restore_point: 11,
+                id: "X_0000000_0000000_v3".into(),
             })
         );
         let members: Vec<_> = room

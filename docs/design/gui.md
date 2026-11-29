@@ -27,7 +27,7 @@ The players' executable is the GUI, so it takes the name players already know, `
 
 ### State and events
 
-The GUI renders from `ServerHandle::snapshot()`: sessions with address, name and login state, refused addresses, and rooms with their state, members and the chapter and restore point read from `GAME_CHECKPOINT`. The snapshot is the source of truth for what the window shows, so a missed event never leaves the window wrong.
+The GUI renders from `ServerHandle::snapshot()`: sessions with address, name and login state, refused addresses, and rooms with their state, members and the checkpoint read from `GAME_CHECKPOINT`. The snapshot is the source of truth for what the window shows, so a missed event never leaves the window wrong.
 
 Events go out on a `tokio::sync::broadcast` channel, one per process like the log file. They carry log lines (`Event::Log` with the time, tag and text) and notices that state changed, which make the GUI repaint. `log!` keeps writing the session file under `logs/`; the core no longer prints to stdout. The CLI subscribes to the channel and prints log lines, which keeps today's console output.
 
@@ -162,12 +162,14 @@ The crate keeps the two apart by folder. `gui/src/flow` holds the modes' state m
 | Part | Shows |
 |---|---|
 | Room | the room's state and how many of its places are taken; before a room exists, "Start Dead Space 3 and create a game"; while the check with the guest runs, to wait before starting the game |
-| Progress | the chapter and restore point read from `GAME_CHECKPOINT` |
+| Progress | the level and restore point `GAME_CHECKPOINT` stands at, under their names in the game's level list; the checkpoint's two numbers when the list does not name it |
 | Matchmaking | whether the room is open to matchmaking |
 | Players | the host's own row; each connected guest with its name and address, Rename opening a field in the name's place, an emptied name returning to the guest's own, and beside a name the host set the guest's own nickname with "Use this name"; each refused address as someone turned away, with the nickname it sent and "Let in"; the switch "Only let in players I approve" |
 | Log | the last `SESSION_LOG_LINES` lines, "Open logs folder" |
 
 A refused address has no name to change; Rename comes once it is let in.
+
+The two numbers of `GAME_CHECKPOINT` are the game's internal ones and match no chapter the game shows, so the Progress tile names the checkpoint instead. The names come from the level list in the host's installed game (`gui/src/levels.rs`, see "Progress" in [protocol.md](../research/protocol.md)), read as the host's screen opens, so the repository carries no copy of the game's data. The names are the technical ones of the game's files, with spaces for underscores so a long one wraps between words. Without an installed game that the registry names, the tile shows the numbers and the session log says why.
 
 ### Guest steps
 
@@ -253,6 +255,7 @@ The README and the Nexus page still share the few sentences of the short start, 
 - The protocol test described above.
 - The steps of each mode as state machines, without a window.
 - The banner of each mode: one case per row of its table, the mode driven into that state by inputs, and the order of the rules where two match.
+- The level list: parsed from text, found in a made-up archive by its hash, and refused for another file; the Progress tile with a listed checkpoint and an unlisted one.
 - `fix several`: the arguments parsed into the fixes they name, and a run with no fix named refused.
 
 A debug build fills the screens with made-up states when the variable `preview::VARIABLE` names one of the states `preview.rs` defines, so each banner and the session can be looked at without a VPN, an administrator prompt or a second PC.
