@@ -1,6 +1,6 @@
-# Checking the network before launching the game
+# Network checks from the command line
 
-None of the checks needs the game. `ds3-blaze <command> --help` lists each command's options.
+The window runs these checks itself, in its Network, Host's server and Direct link steps, and shows their lines in each step's details. The commands below run them by hand, for when the window is not enough: comparing the two PCs' results line by line, checking a host that runs `serve`, or repeating one check without the others. None of them needs the game. `ds3-blaze-cli.exe <command> --help` lists each command's options.
 
 ## `net-check`
 
@@ -18,7 +18,7 @@ The command reads the Windows settings through PowerShell (NetTCPIP, NetAdapter,
 - other VPN adapters that are up, as a note: another VPN client can take over or drop the traffic;
 - the category of the VPN adapter's network ("Public" or "Private") and whether the firewall is on in its profile;
 - third-party firewalls, which are only named, since their rules are not visible to Windows;
-- the Windows Firewall rules for the game (rules for `deadspace3.exe`, or rules that open the game's UDP port to any program) and for the `ds3-blaze-cli.exe` that runs the check. Only the host's PC needs the server's rule; a guest can leave a warning about it. A blocking rule is a problem, since it takes precedence over allowing ones. A missing allowing rule is a warning only where the profile blocks inbound traffic by default.
+- the Windows Firewall rules for the game (rules for `deadspace3.exe`, or rules that open the game's UDP port to any program) and for the server, taken to be the `ds3-blaze-cli.exe` that runs the check. A host who serves from the window needs the rule for `ds3-blaze.exe` instead, which the window's own check looks for. Only the host's PC needs the server's rule; a guest can leave a warning about it. A blocking rule is a problem, since it takes precedence over allowing ones. A missing allowing rule is a warning only where the profile blocks inbound traffic by default.
 
 **Route to the other player:**
 
@@ -37,6 +37,7 @@ A finding that a Windows setting can resolve is followed by a `fix:` line with t
 | `fix game-rule` | allows inbound UDP on the game's port, for any program, since ds3-blaze does not know where the game is installed |
 | `fix server-rule [--program PATH]` | allows inbound traffic to the program that runs the server, the running `ds3-blaze-cli.exe` by default |
 | `fix network-profile --address IP` | sets the network of the adapter holding the address to Private |
+| `fix several [--game-rule] [--server-rule PATH] [--network-profile IP]` | applies the fixes named, one after another, so a single prompt covers them; a failed fix does not stop the others |
 
 The firewall rules are named `ds3-blaze: allow …`, so they sort together in the Windows Firewall list. Running a fix again replaces its rule rather than adding a second one. `Remove-NetFirewallRule -DisplayName '<name>'` removes a rule that is no longer wanted. Running `net-check` again shows whether the fix worked.
 
@@ -64,6 +65,7 @@ It goes through every connection the game makes before it joins, one line per st
 2. **redirector**: the host's redirector answers over SSLv3 and sends the game to the host's address. A server that sends it elsewhere was started with another `--advertise` address.
 3. **Blaze server**: the server the redirector names answers `preAuth`. It is not tried when the redirector stage fails.
 4. **QoS HTTP** and **QoS UDP**: the host's QoS services answer.
+5. **nickname**, only with `--name NICK`: the host's server takes the name, and the line says which name the host sees, since a name the host set wins over the one sent.
 
 The check creates no room and starts no matchmaking, so it is safe while the host is already playing.
 
