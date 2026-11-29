@@ -11,12 +11,17 @@ static RUNS: AtomicU32 = AtomicU32::new(0);
 /// `ERROR_ACCESS_DENIED`.
 pub const ACCESS_DENIED: i32 = 5;
 
+/// Process creation flag that runs a console program without a console
+/// window, the Windows `CREATE_NO_WINDOW`.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Runs `script` with the named arguments `args` and returns what it printed.
 ///
 /// The script is written to a file in the temporary folder and run with
 /// `-File`, which takes it whatever the execution policy and the console code
 /// page; the file is removed afterwards. Each argument is passed as
-/// `-<name> <value>`.
+/// `-<name> <value>`. PowerShell runs without a console window of its own.
 ///
 /// # Errors
 ///
@@ -43,6 +48,10 @@ pub fn run(script: &str, args: &[(&str, String)]) -> io::Result<String> {
     for (name, value) in args {
         command.arg(format!("-{name}")).arg(value);
     }
+    // The window has no console, so Windows would open one for PowerShell;
+    // the output still arrives through the pipes `output` sets up.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
     let output = command.output();
     let _ = std::fs::remove_file(&path);
     let output = output?;
