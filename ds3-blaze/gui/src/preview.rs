@@ -7,6 +7,7 @@ use crate::flow::host::{HostFlow, HostInput};
 use crate::flow::network::Network;
 use crate::flow::start::Form;
 use crate::flow::step::Click;
+use crate::levels::Levels;
 use ds3_blaze_core::game::SetupReason;
 use ds3_blaze_core::hosts::State;
 use ds3_blaze_core::players::Roster;
@@ -129,7 +130,13 @@ fn reports(nickname: &str) -> Vec<Report> {
 /// stranger refused.
 pub fn host() -> HostFlow {
     let now = Instant::now();
-    let mut flow = HostFlow::new(HOST, "Isaac".into(), BTreeMap::new());
+    // Names as long as the longest the game lists, to show how they wrap.
+    let levels = Levels::parse(
+        "/MAPNAME Ch99_example_level_(long_suit_name)
+         /CHECKPOINT
+         EXT_-_(after_the_example)_retrieve_the_long_named_restore_point preview",
+    );
+    let mut flow = HostFlow::new(HOST, "Isaac".into(), BTreeMap::new()).with_levels(levels);
     let inputs = [
         HostInput::Click(Click::StartServer),
         HostInput::Network(Ok(network(Vec::new(), None))),
@@ -167,6 +174,7 @@ pub fn host() -> HostFlow {
                 checkpoint: Some(Checkpoint {
                     chapter: 4,
                     restore_point: 2,
+                    id: "preview".into(),
                 }),
             }],
             roster: Roster {

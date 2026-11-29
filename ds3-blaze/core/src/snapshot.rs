@@ -71,15 +71,19 @@ pub struct Member {
 }
 
 /// Position in the campaign a game was created or last updated at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkpoint {
     pub chapter: u32,
     pub restore_point: u32,
+    /// The text after the two numbers, which names the restore point in the
+    /// game's level list.
+    pub id: String,
 }
 
 impl Checkpoint {
     /// Returns the chapter and restore point a `GAME_CHECKPOINT` value starts
-    /// with, as two eight-digit hexadecimal numbers, or `None` when it does not.
+    /// with, as two eight-digit hexadecimal numbers, and the identifier after
+    /// them, or `None` when the value does not start with the numbers.
     pub fn parse(value: &str) -> Option<Self> {
         let number = |range| {
             let digits = value.get(range)?;
@@ -88,6 +92,7 @@ impl Checkpoint {
         Some(Self {
             chapter: number(0..8)?,
             restore_point: number(8..16)?,
+            id: value.get(16..)?.into(),
         })
     }
 }
@@ -102,7 +107,8 @@ mod tests {
             Checkpoint::parse("000000010000000AX_0000000_0000000_v3"),
             Some(Checkpoint {
                 chapter: 1,
-                restore_point: 10
+                restore_point: 10,
+                id: "X_0000000_0000000_v3".into(),
             })
         );
     }

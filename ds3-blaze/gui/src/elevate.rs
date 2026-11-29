@@ -120,7 +120,7 @@ fn quote(arg: &str) -> String {
 }
 
 /// Returns `text` as a NUL-terminated UTF-16 string.
-fn wide(text: &OsStr) -> Vec<u16> {
+pub fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain([0]).collect()
 }
 
