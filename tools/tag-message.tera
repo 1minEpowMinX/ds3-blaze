@@ -1,0 +1,38 @@
+{#- Body of a release tag's annotation, rendered by tools/tag.ps1 through
+    git-cliff with the commit parsers of cliff.toml. It is plain text for
+    `git show`: no links, no Markdown, a commit's own description as its
+    entry, and the breaking changes and deployment steps as trailers at the
+    end. Outside a TOML string a trailing backslash is printed, so the blank
+    lines are controlled with Tera's `-` markers instead. -#}
+Release {{ version | trim_start_matches(pat="v") }}
+{%- for group, commits in commits | group_by(attribute="group") %}
+
+{# A group in cliff.toml reads "<!-- NN -->EMOJI Name": the comment orders the
+   sections and is stripped here with the emoji in front of the name. -#}
+{{ group | striptags | trim | split(pat=" ") | slice(start=1) | join(sep=" ") }}:
+{%- for commit in commits %}
+- {% if commit.scope %}{{ commit.scope }}: {% endif %}{{ commit.message }}
+{%- endfor %}
+{%- endfor %}
+
+{%- set_global trailers = [] %}
+{%- for commit in commits | filter(attribute="breaking", value=true) %}
+{#- A footer wrapped over several lines would leave its continuation without
+    the token in front of it, so it is joined into one line. The line is
+    bound first: Tera takes no filter inside a `~` concatenation. #}
+{%- set text = commit.breaking_description | default(value=commit.message) | split(pat="
+") | join(sep=" ") %}
+{%- set_global trailers = trailers | concat(with="BREAKING CHANGE: " ~ text) %}
+{%- endfor %}
+{%- for commit in commits %}
+{%- for footer in commit.footers | default(value=[]) %}
+{%- if footer.token == "Deploy" %}
+{%- set_global trailers = trailers | concat(with="Deploy: " ~ footer.value) %}
+{%- endif %}
+{%- endfor %}
+{%- endfor %}
+{%- if trailers | length > 0 %}
+{% for trailer in trailers %}
+{{ trailer }}
+{%- endfor %}
+{%- endif %}
