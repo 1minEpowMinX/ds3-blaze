@@ -43,8 +43,8 @@ jobs:
       - name: Build the archive
         shell: pwsh
         run: ./tools/package.ps1 -Tag $env:GITHUB_REF_NAME
-      # SLSA build provenance for the archive and for the executable inside it,
-      # so `gh attestation verify` accepts either one. It runs before the draft
+      # SLSA build provenance for the archive and for both executables inside it,
+      # so `gh attestation verify` accepts any of them. It runs before the draft
       # exists, so a failed signature leaves no release behind.
       - name: Attest the build provenance
         uses: actions/attest@v4

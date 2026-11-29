@@ -52,7 +52,7 @@ Both players extract the archive into an empty folder of its own, not the game f
 [size=6][b]Known limitations[/b][/size]
 [list]
 [*][b]No host migration.[/b] When the host quits, the game ends for the guest too.[/*]
-[*][b]A dropped connection is not restored.[/b] Handling disconnects is the next stage of work.[/*]
+[*][b]A dropped connection does not resume.[/b] The server notices a connection that has gone silent and takes that player out of the game, so the room does not stay full and the guest can join again through Quick Match or an invite. The game itself does not pick up where the link dropped.[/*]
 [*][b]Invites need exactly two players on the server.[/b] The server knows players by the address they connect from, not by EA account, so it matches an invite to the host only while the two of you are the only players on it. Quick Match has no such restriction.[/*]
 [*]Names in game are the ones typed in the window, not your EA profile's. The host can rename a guest in the list of players.[/*]
 [/list]
