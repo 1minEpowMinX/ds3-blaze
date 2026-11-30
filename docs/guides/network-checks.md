@@ -18,7 +18,9 @@ The command reads the Windows settings through PowerShell (NetTCPIP, NetAdapter,
 - other VPN adapters that are up, as a note: another VPN client can take over or drop the traffic;
 - the category of the VPN adapter's network ("Public" or "Private") and whether the firewall is on in its profile;
 - third-party firewalls, which are only named, since their rules are not visible to Windows;
-- the Windows Firewall rules for the game (rules for `deadspace3.exe`, or rules that open the game's UDP port to any program) and for the server, taken to be the `ds3-blaze-cli.exe` that runs the check. A host who serves from the window needs the rule for `ds3-blaze.exe` instead, which the window's own check looks for. Only the host's PC needs the server's rule; a guest can leave a warning about it. A blocking rule is a problem, since it takes precedence over allowing ones. A missing allowing rule is a warning only where the profile blocks inbound traffic by default.
+- the Windows Firewall rules for the game (rules for `deadspace3.exe`, or rules that open the game's UDP port to any program) and for the server, taken to be the `ds3-blaze-cli.exe` that runs the check. A host who serves from the window needs the rule for `ds3-blaze.exe` instead, which the window's own check looks for. Only the host's PC needs the server's rule; a guest can leave a warning about it.
+
+A blocking firewall rule is a problem, since it takes precedence over allowing ones. A missing allowing rule is a warning only where the profile blocks inbound traffic by default.
 
 **Route to the other player:**
 
@@ -47,7 +49,7 @@ The firewall rules are named `ds3-blaze: allow …`, so they sort together in th
 .\ds3-blaze-cli.exe p2p-check --peer <other PC's VPN address> --address <this PC's VPN address>
 ```
 
-The command runs `net-check` first and is then started on both PCs at the same time. Each side sends UDP pings to the game's port from the same port, as the game does, and answers the other side's pings. The result shows in which direction packets do not arrive. When no answers come back while another VPN adapter is up, the result names that adapter: a VPN client's kill switch drops traffic without changing the routes, so only the exchange shows it.
+Start it on both PCs at the same time. It runs `net-check` first, then each side sends UDP pings to the game's port from the same port, as the game does, and answers the other side's pings. The result shows in which direction packets do not arrive. When no answers come back while another VPN adapter is up, the result names that adapter: a VPN client's kill switch drops traffic without changing the routes, so only the exchange shows it.
 
 The game holds its port while it runs, so the check needs the game closed.
 

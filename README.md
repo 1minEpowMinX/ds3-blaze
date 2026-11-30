@@ -8,30 +8,30 @@ Each player needs their own copy of Dead Space 3, bought on Steam or in the EA A
 
 ## Status
 
-| Part | Status |
-|---|---|
-| Redirector (SSLv3) | works in game |
-| Online login | works in game |
-| Host's room | works in game: create, play, quit with a save |
-| Second player | works in game through quick match and through an EA App invite |
-| Window | both modes walked through between two PCs over Radmin VPN, up to a restore point reached together |
+| Part               | Status                                                                                    |
+| ------------------ | ----------------------------------------------------------------------------------------- |
+| Redirector (SSLv3) | works in game                                                                             |
+| Online login       | works in game                                                                             |
+| Host's room        | works in game: create, play, quit with a save                                             |
+| Second player      | works in game through Quick Match and through an EA App invite                            |
+| Window             | both modes tested between two PCs over Radmin VPN, up to a restore point reached together |
 
 Protocol analysis, traffic captures and the work plan: [docs/](docs/README.md).
 
 ## Getting started
 
-Both players unpack the [release archive](#release-archive) into an empty folder of its own, outside the game folder: the window keeps its settings and logs beside it. Back up your saves before the first session.
+Both players extract the [release archive](#release-archive) into an empty folder of its own, outside the game folder: the window keeps its settings and logs there. Back up your saves before the first session.
 
-1. Both join the same Radmin VPN network and keep Dead Space 3 closed.
+1. Both join the same VPN network and keep the game closed.
 2. Both open `ds3-blaze.exe`, type the name to play under and check the VPN address it picked.
-3. The host chooses **Host a game**, the guest **Join a friend** with the host's address. The banner at the top says what to do next and offers a button for it; Windows asks for permission before the window changes the hosts file or a network setting.
-4. When the guest's banner says **Ready**, both start the game and go online in co-op. A public game takes the guest in through quick match; a private one through an invite in the EA App.
+3. The host chooses **Host a game**, the guest **Join a friend** with the host's address. The banner at the top of the window says what to do next and offers a button for it; Windows asks for permission before the window changes the hosts file or a network setting.
+4. When the guest's banner says **Ready**, both start the game and go online in co-op. A public game lets the guest in through Quick Match; a private one takes invites only, so the host invites the guest through the EA App.
 
-**Stop hosting** and **Disconnect** send the game back to the EA servers, and closing the window offers the same. If the PC went down while the game still pointed at ds3-blaze, the start screen offers **Restore EA servers** the next time the window opens.
+**Stop hosting** or **Disconnect** points the game back at the EA servers, and closing the window offers the same. If the PC went down while the game still pointed at ds3-blaze, open the window again: the start screen offers **Restore EA servers**. Delete the folder only after that, since until then the game on that PC reaches only the ds3-blaze server, not EA's.
 
 ## Release archive
 
-Release archives are on the repository's Releases page. Each holds `ds3-blaze.exe`, the window, `ds3-blaze-cli.exe`, the command line, this README, the license and the third-party notices.
+Release archives are on the repository's Releases page. Each holds the window (`ds3-blaze.exe`), the command line (`ds3-blaze-cli.exe`), this README, the license and the third-party notices.
 
 GitHub Actions builds every release archive and signs a build provenance attestation for it and for both executables inside. With the [GitHub CLI](https://cli.github.com/) installed, either file can be checked against this repository's release workflow; the command fails for a file that workflow did not produce:
 
@@ -47,7 +47,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\package.ps1
 
 ## Command line
 
-`ds3-blaze-cli.exe` does what the window does, one command at a time: it runs the server, sets and removes the hosts entry, checks the network and applies its fixes, and checks the host's server from the guest's PC. It serves tests, scripts and the cases the window does not cover. Its help comes from the code:
+`ds3-blaze-cli.exe` does what the window does, one command at a time: it runs the server, sets and removes the hosts entry, checks the network and applies its fixes, and checks the host's server from the guest's PC. It is for tests, scripts and the cases the window does not cover. `--help` lists its commands and options:
 
 ```powershell
 .\ds3-blaze-cli.exe --help
@@ -56,13 +56,13 @@ powershell -ExecutionPolicy Bypass -File .\tools\package.ps1
 
 [docs/guides/network-checks.md](docs/guides/network-checks.md) describes the network checks and when to run them by hand.
 
-Without the window, the hosts entry is removed from a PowerShell run as administrator, and `hosts status` tells which servers the game reaches without any rights:
+Without the window, remove the hosts entry from a PowerShell started as administrator:
 
 ```powershell
 .\ds3-blaze-cli.exe hosts disable
 ```
 
-Each change to the hosts file first saves it as it was, minus any ds3-blaze entries, to `hosts.ds3-blaze.bak` beside it; restoring that copy also returns to the EA servers.
+`hosts status` shows which servers the game reaches and needs no administrator rights. Each change to the hosts file first saves it as it was, minus any ds3-blaze entries, to `hosts.ds3-blaze.bak` beside it; restoring that copy also returns to the EA servers.
 
 ## Logs and privacy
 
@@ -74,7 +74,7 @@ When a player logs in, the game sends the server the EA login token it got from 
 
 Each feature or fix is developed on its own branch named `<type>/<name>`, where `<type>` is one of the commit types below, and lands on `main` through a merge (`git merge --no-ff`); nothing is committed to `main` directly.
 
-CI on GitHub Actions checks every push to any branch and every pull request into `main`: `tools\check-commits.ps1` over the branch name and the subjects of the commits the branch adds, `tools\check-clean.ps1` over the tracked files, then `cargo fmt`, `cargo clippy` with every feature on and warnings as errors, a build and the tests, among them a protocol test that runs the game's client sequence against a server started inside the test. A newer push to a branch other than `main` cancels the check still running for it. `tools\tag.ps1` creates the annotated tag `v<version>` for the version in `ds3-blaze/Cargo.toml` on `main`, with the commits since the previous tag as its plain-text message. Pushing the tag runs the same checks, packs the archive, attests its build provenance and opens a draft release. Its notes are rendered by [git-cliff](https://git-cliff.org) from `cliff.toml` out of the same commits; a summary for players is written into the draft before it is published. Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/), with the types listed in `$Types` of `tools\check-commits.ps1`; a `Deploy:` trailer lands under "Action required" in the notes. With git-cliff installed, `git cliff --unreleased` previews the next release's notes.
+CI on GitHub Actions checks every push to any branch and every pull request into `main`. [`.github/workflows/ci.yml`](.github/workflows/ci.yml) lists the checks, among them a protocol test that runs the game's client sequence against a server started inside the test. `tools\tag.ps1` tags `v<version>` for the version in `ds3-blaze/Cargo.toml` on `main`. Pushing the tag runs the same checks, packs the archive, attests its build provenance and opens a draft release, whose notes [git-cliff](https://git-cliff.org) renders from `cliff.toml`; the maintainer adds a summary for players before publishing it. Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/), with the types listed in `$Types` of `tools\check-commits.ps1`; a `Deploy:` trailer lands under "Action required" in the notes. With git-cliff installed, `git cliff --unreleased` previews the next release's notes.
 
 The `proxy` and `ea-check` commands, used for protocol research, exist only in a build with the `research` feature, which release archives leave out:
 
@@ -82,7 +82,7 @@ The `proxy` and `ea-check` commands, used for protocol research, exist only in a
 cargo build --features research --manifest-path ds3-blaze\Cargo.toml
 ```
 
-The same checks run locally once the hooks are enabled in a clone: the repository check before each commit, and the naming check on each commit message, which also refuses a commit on `main` other than one that concludes a merge:
+Enabling the hooks in a clone runs two of the checks locally: the repository check before each commit and the naming check on each commit message. The naming check also refuses a commit on `main` unless it completes a merge:
 
 ```powershell
 git config core.hooksPath .githooks

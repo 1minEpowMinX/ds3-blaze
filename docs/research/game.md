@@ -2,18 +2,18 @@
 
 Analyzed on 2026-11-24. Subject: `D:\Games\Steam\steamapps\common\Dead Space 3\deadspace3.exe` (Steam version, launched through the EA App, AppID 1238060).
 
-## Protocol: yes, it is Blaze
+## Protocol: Blaze
 
 Strings from the `.rdata` section (which is not encrypted):
 
-| Indicator | Value |
-|---|---|
-| SDK version | `BlazeSDK 3.19.07.0`, built `Nov 27 2012` (path `C:\ears\DL\006\packages\BlazeSDK\3.19.07.0\...`) |
-| Service name for the redirector | `deadspace-3-pc` |
-| Redirector | `gosredirector.online.ea.com`, `gosredirector.ea.com` (`.scert`/`.stest` for test environments) |
-| Authentication | `Blaze::Authentication::OriginLoginRequest` (`originLogin`); the token comes from the EA App through the Origin SDK (LSX, `127.0.0.1`) |
-| Components | `Authentication`, `Util` (`preAuth`, `postAuth`, `fetchClientConfig`, `userSettings*`, `getTelemetryServer`, `getTickerServer`), `UserSessions` (`updateNetworkInfo`, `lookupUser*`), `GameManager` (`createGame`, `joinGame`, `startMatchmaking`, `advanceGameState`, `updateMeshConnection`, `getGameListSnapshot`), `Locker`, `Playgroups`, stats/leaderboards |
-| QoS | HTTP pings `http://%s:%u/qos/qos`, `/qos/firetype`, `/qos/firewall` |
+| Indicator                       | Value                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SDK version                     | `BlazeSDK 3.19.07.0`, built `Nov 27 2012` (path `C:\ears\DL\006\packages\BlazeSDK\3.19.07.0\...`)                                                                                                                                                                                                                                                                 |
+| Service name for the redirector | `deadspace-3-pc`                                                                                                                                                                                                                                                                                                                                                  |
+| Redirector                      | `gosredirector.online.ea.com`, `gosredirector.ea.com` (`.scert`/`.stest` for test environments)                                                                                                                                                                                                                                                                   |
+| Authentication                  | `Blaze::Authentication::OriginLoginRequest` (`originLogin`); the token comes from the EA App through the Origin SDK (LSX, `127.0.0.1`)                                                                                                                                                                                                                            |
+| Components                      | `Authentication`, `Util` (`preAuth`, `postAuth`, `fetchClientConfig`, `userSettings*`, `getTelemetryServer`, `getTickerServer`), `UserSessions` (`updateNetworkInfo`, `lookupUser*`), `GameManager` (`createGame`, `joinGame`, `startMatchmaking`, `advanceGameState`, `updateMeshConnection`, `getGameListSnapshot`), `Locker`, `Playgroups`, stats/leaderboards |
+| QoS                             | HTTP pings `http://%s:%u/qos/qos`, `/qos/firetype`, `/qos/firewall`                                                                                                                                                                                                                                                                                               |
 
 The command set and command names match Mass Effect 3 (BlazeSDK 3.15.x, also from 2012). This means the TDF codec and packet format from the ME3 emulators should fit without rework.
 
@@ -27,7 +27,7 @@ The built-in table of trusted roots in DirtySock ProtoSSL (file offset around `0
 - `GOS 2011 Certificate Authority` (Global Online Studio)
 - `VeriSign Class 3 Secure Server CA`
 
-`OTG3` is the very root that the bypass certificate in `blaze-ssl-async` (Pocket Relay for ME3) targets: "certificate built to bypass verification of older EA ProtoSSL implementations". DirtySock in DS3 is of the same generation, so the bypass is likely to work without a client patch. This is the first thing to verify by experiment.
+`OTG3` is the very root that the bypass certificate in `blaze-ssl-async` (Pocket Relay for ME3) targets: "certificate built to bypass verification of older EA ProtoSSL implementations". DirtySock in DS3 is of the same generation, so the bypass is likely to work without a client patch. Stage 1 confirmed it (see "Own redirector" in [protocol.md](protocol.md)).
 
 ## Game traffic is P2P; Blaze only brings players together
 
