@@ -23,16 +23,19 @@ pub fn sentence(text: &str) -> String {
 /// or ended well, makes the number of issues among them its summary and the
 /// step a warning.
 ///
-/// A waiting step takes the findings only when they hold an issue. A step
-/// that failed moves its summary into the details, after the findings.
+/// A waiting step takes the findings only when they hold an issue or a fix.
+/// A step that failed moves its summary into the details, after the
+/// findings.
 pub fn add_findings(step: &mut Step, findings: &[Finding]) {
     let issues = findings
         .iter()
         .filter(|finding| matches!(finding.severity, Severity::Warning | Severity::Problem))
         .count();
     // Clean findings on a step that has not run would read as its own
-    // results.
-    if issues == 0 && step.status == Status::Waiting {
+    // results. A fix is offered only from a step's details, so a note
+    // carrying one is kept.
+    let offers_fix = findings.iter().any(|finding| finding.fix.is_some());
+    if issues == 0 && !offers_fix && step.status == Status::Waiting {
         return;
     }
     let mut lines = details(findings);
@@ -77,6 +80,7 @@ pub fn first_failure(reports: &[Report]) -> Option<&Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ds3_blaze_diag::netcheck::Fix;
 
     fn finding(severity: Severity) -> Finding {
         Finding {
@@ -123,6 +127,21 @@ mod tests {
         running.status = Status::Running;
         add_findings(&mut running, &[finding(Severity::Ok)]);
         assert_eq!(running.details.len(), 1);
+    }
+
+    #[test]
+    fn a_waiting_step_takes_a_note_that_offers_a_fix() {
+        let note = Finding {
+            severity: Severity::Note,
+            text: "rule admits any address".into(),
+            fix: Some(Fix::GameRule),
+        };
+        let mut waiting = Step::new("Direct link");
+        add_findings(&mut waiting, &[finding(Severity::Ok), note]);
+        assert_eq!(waiting.status, Status::Waiting);
+        assert_eq!(waiting.summary, "Direct link");
+        assert_eq!(waiting.details.len(), 2);
+        assert_eq!(crate::flow::step::fixes(&[waiting]), [Fix::GameRule]);
     }
 
     #[test]
