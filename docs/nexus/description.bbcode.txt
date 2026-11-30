@@ -30,7 +30,7 @@ Tested over Radmin VPN between two PCs thousands of kilometres apart, on differe
 [*]Permission to change system settings: Windows asks for it when the window edits the [i]hosts[/i] file or fixes a network setting.[/*]
 [/list]
 [size=6][b]Installation[/b][/size]
-Both players extract the archive into an empty folder of its own, not the game folder: the window keeps its settings and logs there. [b]Back up your saves before the first session.[/b]
+Both players extract the archive into an empty folder of its own, outside the game folder: the window keeps its settings and logs there. [b]Back up your saves before the first session.[/b]
 
 [size=6][b]Playing[/b][/size]
 [list=1]
@@ -40,7 +40,7 @@ Both players extract the archive into an empty folder of its own, not the game f
 [*]When the guest's banner says [b]Ready[/b], both start the game and go online in co-op. A [b]public[/b] game lets the guest in through Quick Match; a [b]private[/b] one takes invites only, so the host invites the guest through the EA App.[/*]
 [/list]
 [size=6][b]Going back to EA's servers[/b][/size]
-[b]Stop hosting[/b] or [b]Disconnect[/b] points the game back at EA's servers, and closing the window offers the same. If the PC went down while the game still pointed at ds3-blaze, open the window again: the start screen offers [b]Restore EA servers[/b]. Delete the folder only after that, since until then that PC reaches only the ds3-blaze server, not EA's.
+[b]Stop hosting[/b] or [b]Disconnect[/b] points the game back at the EA servers, and closing the window offers the same. If the PC went down while the game still pointed at ds3-blaze, open the window again: the start screen offers [b]Restore EA servers[/b]. Delete the folder only after that, since until then the game on that PC reaches only the ds3-blaze server, not EA's.
 
 [size=6][b]Troubleshooting[/b][/size]
 [list]

@@ -13,21 +13,21 @@ Each player needs their own copy of Dead Space 3, bought on Steam or in the EA A
 | Redirector (SSLv3) | works in game                                                                             |
 | Online login       | works in game                                                                             |
 | Host's room        | works in game: create, play, quit with a save                                             |
-| Second player      | works in game through quick match and through an EA App invite                            |
+| Second player      | works in game through Quick Match and through an EA App invite                            |
 | Window             | both modes tested between two PCs over Radmin VPN, up to a restore point reached together |
 
 Protocol analysis, traffic captures and the work plan: [docs/](docs/README.md).
 
 ## Getting started
 
-Both players unpack the [release archive](#release-archive) into an empty folder of its own, outside the game folder: the window keeps its settings and logs there. Back up your saves before the first session.
+Both players extract the [release archive](#release-archive) into an empty folder of its own, outside the game folder: the window keeps its settings and logs there. Back up your saves before the first session.
 
-1. Both join the same Radmin VPN network and keep Dead Space 3 closed.
+1. Both join the same VPN network and keep the game closed.
 2. Both open `ds3-blaze.exe`, type the name to play under and check the VPN address it picked.
-3. The host chooses **Host a game**, the guest **Join a friend** with the host's address. The banner at the top says what to do next and offers a button for it; Windows asks for permission before the window changes the hosts file or a network setting.
-4. When the guest's banner says **Ready**, both start the game and go online in co-op. A public game takes the guest in through quick match; a private one through an invite in the EA App.
+3. The host chooses **Host a game**, the guest **Join a friend** with the host's address. The banner at the top of the window says what to do next and offers a button for it; Windows asks for permission before the window changes the hosts file or a network setting.
+4. When the guest's banner says **Ready**, both start the game and go online in co-op. A public game lets the guest in through Quick Match; a private one takes invites only, so the host invites the guest through the EA App.
 
-**Stop hosting** and **Disconnect** send the game back to the EA servers, and closing the window offers the same. If the PC went down while the game still pointed at ds3-blaze, the start screen offers **Restore EA servers** the next time the window opens.
+**Stop hosting** or **Disconnect** points the game back at the EA servers, and closing the window offers the same. If the PC went down while the game still pointed at ds3-blaze, open the window again: the start screen offers **Restore EA servers**. Delete the folder only after that, since until then the game on that PC reaches only the ds3-blaze server, not EA's.
 
 ## Release archive
 
