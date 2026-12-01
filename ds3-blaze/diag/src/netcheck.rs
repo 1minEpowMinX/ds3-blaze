@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 /// Records: `ROUTE|alias|description|local ip|prefix length|next hop|destination|ifindex`,
 /// `ADAPTER|name|description|ifindex|ipv4 list|network category`,
 /// `FIREWALL|profile|enabled|default inbound action|allow inbound rules`,
-/// `RULE|program|name|direction|action|enabled|profiles|protocol|local ports|remote addresses`
+/// `RULE|program|name|direction|action|enabled|profiles|protocol|local ports|remote addresses|id`
 /// for the rules bound to the game's or a ds3-blaze executable and for those
 /// whose local ports name the game's port, `THIRDPARTY|product`.
 const SCRIPT: &str = r#"param([string]$Peer, [string]$GamePort)
@@ -49,7 +49,7 @@ Get-NetFirewallApplicationFilter | Where-Object { $_.Program -match '(?i)\\(dead
     $program = $_.Program
     $_ | Get-NetFirewallRule | ForEach-Object {
         $ports = $_ | Get-NetFirewallPortFilter
-        "RULE|$(Clean $program)|$(Clean $_.DisplayName)|$($_.Direction)|$($_.Action)|$($_.Enabled)|$(Clean $_.Profile)|$(Clean $ports.Protocol)|$(Clean $ports.LocalPort)|$(Clean ($_ | Get-NetFirewallAddressFilter).RemoteAddress)"
+        "RULE|$(Clean $program)|$(Clean $_.DisplayName)|$($_.Direction)|$($_.Action)|$($_.Enabled)|$(Clean $_.Profile)|$(Clean $ports.Protocol)|$(Clean $ports.LocalPort)|$(Clean ($_ | Get-NetFirewallAddressFilter).RemoteAddress)|$(Clean $_.Name)"
     }
 }
 # Get-NetFirewallPortFilter on its own is denied without administrator rights,
@@ -64,7 +64,7 @@ $names = @{ 1 = 'Domain'; 2 = 'Private'; 4 = 'Public' }
     $mask = $_.Profiles
     $scope = if (($mask -band 7) -eq 7) { 'Any' } else { (@(1, 2, 4) | Where-Object { $mask -band $_ } | ForEach-Object { $names[$_] }) -join ', ' }
     $remote = if ($_.RemoteAddresses -eq '*') { 'Any' } else { $_.RemoteAddresses -replace ',', ' ' }
-    "RULE|$(Clean $program)|$(Clean $_.Name)|Inbound|$action|$($_.Enabled)|$(Clean $scope)|UDP|$(Clean $_.LocalPorts)|$(Clean $remote)"
+    "RULE|$(Clean $program)|$(Clean $_.Name)|Inbound|$action|$($_.Enabled)|$(Clean $scope)|UDP|$(Clean $_.LocalPorts)|$(Clean $remote)|"
 }
 Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct | ForEach-Object { "THIRDPARTY|$(Clean $_.displayName)" }
 "#;
@@ -79,6 +79,12 @@ const ON_LINK: &str = "0.0.0.0";
 /// Windows Firewall keyword for the networks of this PC's own addresses,
 /// each the address under its adapter's mask.
 pub const LOCAL_SUBNET: &str = "LocalSubnet";
+
+/// Start of the display name of every rule [`crate::fix`] adds.
+pub const OWN_PREFIX: &str = "ds3-blaze: ";
+
+/// Starts of the internal names Windows gives the rules its prompt adds.
+const PROMPT_IDS: [&str; 2] = ["TCP Query User{", "UDP Query User{"];
 
 /// A VPN's network that [`LOCAL_SUBNET`] leaves out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +171,34 @@ fn missing_remote(remote: &str) -> Vec<String> {
             .map(|vpn| format!("{}'s network {vpn}", vpn.vpn)),
     );
     missing
+}
+
+/// Returns whether the file name of `program` is a ds3-blaze executable's,
+/// `ds3-blaze*.exe`, in any case.
+pub fn is_ds3_blaze_exe(program: &str) -> bool {
+    let file = Path::new(program)
+        .file_name()
+        .map(|file| file.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    file.starts_with("ds3-blaze") && file.ends_with(".exe")
+}
+
+/// Returns whether the rule's program `program` is `path`, in any case.
+pub fn same_path(program: &str, path: &Path) -> bool {
+    // Windows writes the prompt's rules in lower case, letters outside ASCII
+    // included.
+    program.to_lowercase() == path.to_string_lossy().to_lowercase()
+}
+
+/// Returns whether the rule's program `program` lies in the folder holding
+/// `path`, in any case.
+pub fn same_folder(program: &str, path: &Path) -> bool {
+    match (Path::new(program).parent(), path.parent()) {
+        (Some(folder), Some(own)) => {
+            folder.to_string_lossy().to_lowercase() == own.to_string_lossy().to_lowercase()
+        }
+        _ => false,
+    }
 }
 
 /// How much a finding matters, from least to most.
@@ -305,6 +339,9 @@ pub struct Rule {
     /// Remote addresses the rule admits: `Any`, a keyword such as
     /// [`LOCAL_SUBNET`], or addresses separated by spaces.
     pub remote: String,
+    /// The rule's internal name, `Get-NetFirewallRule`'s `Name`; empty for the
+    /// rules read through the firewall's COM API.
+    pub id: String,
 }
 
 impl Rule {
@@ -327,6 +364,24 @@ impl Rule {
         self.inbound
             && self.enabled
             && (self.profiles.eq_ignore_ascii_case("any") || self.profiles.contains(profile))
+    }
+
+    /// Returns whether Windows added the rule when it asked to let the
+    /// program through, by the start of its internal name.
+    pub fn from_prompt(&self) -> bool {
+        PROMPT_IDS.iter().any(|start| self.id.starts_with(start))
+    }
+
+    /// Returns whether [`crate::fix`] added the rule, by the start of its
+    /// display name.
+    pub fn ours(&self) -> bool {
+        self.name.starts_with(OWN_PREFIX)
+    }
+
+    /// Returns whether ds3-blaze may remove the rule: it names a ds3-blaze
+    /// executable and was added by [`crate::fix`] or by Windows's prompt.
+    pub fn owned(&self) -> bool {
+        is_ds3_blaze_exe(&self.program) && (self.ours() || self.from_prompt())
     }
 }
 
@@ -389,6 +444,7 @@ impl Records {
                     protocol: field(7),
                     local_ports: field(8),
                     remote: field(9),
+                    id: field(10),
                 }),
                 "THIRDPARTY" => records.third_party.push(field(1)),
                 _ => {}
@@ -629,11 +685,7 @@ fn check_firewall(records: &Records, setup: &Setup, profile: &str, findings: &mu
         check_blocks(records, state, checker, findings);
     }
     if let Some(server) = server {
-        let runs_server = |rule: &Rule| {
-            Path::new(&rule.program)
-                .as_os_str()
-                .eq_ignore_ascii_case(server)
-        };
+        let runs_server = |rule: &Rule| same_path(&rule.program, server);
         check_program(
             records,
             state,
@@ -665,9 +717,7 @@ fn check_blocks(
         !rule.allow
             && rule.applies_inbound(&state.name)
             && rule.covers("UDP")
-            && Path::new(&rule.program)
-                .as_os_str()
-                .eq_ignore_ascii_case(checker)
+            && same_path(&rule.program, checker)
     });
     for block in blocks {
         findings.push(Finding::new(
@@ -1209,7 +1259,35 @@ mod tests {
             protocol: protocol.into(),
             local_ports: "Any".into(),
             remote: "Any".into(),
+            id: String::new(),
         }
+    }
+
+    #[test]
+    fn parse_reads_the_rules_internal_name() {
+        let records = Records::parse(
+            "RULE|d:\\games\\ds3\\ds3-blaze.exe|ds3-blaze|Inbound|Allow|True|Private, Public|TCP|Any|Any|\
+             TCP Query User{E9BAF71F-3FDD-4F15-A476-C788670C037D}d:\\games\\ds3\\ds3-blaze.exe\r\n\
+             RULE|Any|ds3-blaze: allow UDP 3659 (game P2P)|Inbound|Allow|True|Any|UDP|3659|LocalSubnet|\r\n",
+        );
+        let prompted = &records.rules[0];
+        assert!(prompted.from_prompt());
+        assert!(!prompted.ours());
+        assert!(prompted.owned());
+        let game = &records.rules[1];
+        assert_eq!(game.id, "");
+        assert!(game.ours());
+        assert!(!game.owned(), "the game rule names no ds3-blaze executable");
+    }
+
+    #[test]
+    fn paths_compare_as_windows_writes_them() {
+        let path = Path::new(r"D:\Игры\DS3\ds3-blaze.exe");
+        assert!(same_path(r"d:\игры\ds3\ds3-blaze.exe", path));
+        assert!(same_folder(r"d:\игры\ds3\ds3-blaze-cli.exe", path));
+        assert!(!same_folder(r"d:\игры\ds3-0.2.0\ds3-blaze.exe", path));
+        assert!(is_ds3_blaze_exe(r"C:\x\DS3-Blaze-CLI.EXE"));
+        assert!(!is_ds3_blaze_exe(r"C:\x\deadspace3.exe"));
     }
 
     #[test]
