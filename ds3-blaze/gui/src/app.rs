@@ -127,7 +127,7 @@ impl App {
     pub fn new() -> io::Result<App> {
         let settings_path = settings::path();
         let settings = Settings::load(&settings_path);
-        let form = Form::read(settings.name.clone());
+        let form = Form::read(settings.name.clone(), settings.own);
         let (done_sender, done) = mpsc::channel();
         let app = App {
             settings,
@@ -470,6 +470,7 @@ impl App {
     fn choose(&mut self, mode: Mode, name: String, own: Ipv4Addr) {
         self.settings.name = name.clone();
         self.settings.mode = Some(mode);
+        self.settings.own = Some(own);
         self.save();
         self.screen = match mode {
             Mode::Guest => {
@@ -791,7 +792,7 @@ impl eframe::App for App {
             None => {}
         }
         if mode.back {
-            self.screen = Screen::Start(Form::read(self.settings.name.clone()));
+            self.screen = Screen::Start(Form::read(self.settings.name.clone(), self.settings.own));
         }
     }
 }

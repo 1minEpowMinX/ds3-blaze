@@ -25,6 +25,8 @@ pub struct Settings {
     pub name: String,
     /// The mode chosen last.
     pub mode: Option<Mode>,
+    /// This PC's address chosen last on the start screen.
+    pub own: Option<Ipv4Addr>,
     /// The host's VPN address a guest connected to last.
     pub host: Option<Ipv4Addr>,
     /// Names the host gave players, by address; names guests sent are not kept.
@@ -74,6 +76,7 @@ mod tests {
         let settings = Settings {
             name: "Carver".into(),
             mode: Some(Mode::Guest),
+            own: Some(Ipv4Addr::new(192, 168, 1, 20)),
             host: Some(Ipv4Addr::new(26, 0, 0, 1)),
             players: BTreeMap::from([(Ipv4Addr::new(26, 0, 0, 2), "Ellie".into())]),
         };
