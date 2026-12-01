@@ -591,6 +591,9 @@ impl HostFlow {
             Err(err) => {
                 step.status = Status::Warning;
                 step.summary = format!("The network check failed to run: {err}");
+                // An earlier start's finding no longer holds, and the server
+                // approves players unless this check finds a VPN.
+                self.vpn = false;
             }
             Ok(network) => {
                 step.status = Status::Ok;
@@ -1167,6 +1170,36 @@ mod tests {
         assert!(!starting_roster(Ok(vpn)).only_allowed);
         assert!(starting_roster(Ok(Network::default())).only_allowed);
         assert!(starting_roster(Err(io::Error::other("no PowerShell"))).only_allowed);
+    }
+
+    #[test]
+    fn a_failed_network_check_forgets_the_vpn_of_an_earlier_start() {
+        let mut flow = flow();
+        let now = Instant::now();
+        let start = |flow: &mut HostFlow, network: io::Result<Network>| {
+            flow.apply(HostInput::Click(Click::StartServer), now);
+            flow.apply(HostInput::Network(network), now);
+            let start = flow.apply(
+                HostInput::Hosts(Ok(State::Redirected(Ipv4Addr::LOCALHOST))),
+                now,
+            );
+            let [HostAction::StartServer { roster, .. }] = start.as_slice() else {
+                panic!("{start:?}");
+            };
+            roster.only_allowed
+        };
+        let vpn = Network {
+            vpn: true,
+            ..Network::default()
+        };
+        assert!(!start(&mut flow, Ok(vpn)));
+
+        flow.apply(HostInput::Started(Ok(Ports::default())), now);
+        flow.apply(HostInput::Click(Click::RestoreHosts), now);
+        flow.apply(HostInput::Elevated(Ok(())), now);
+        flow.apply(HostInput::Hosts(Ok(State::EaServers)), now);
+
+        assert!(start(&mut flow, Err(io::Error::other("no PowerShell"))));
     }
 
     #[test]
