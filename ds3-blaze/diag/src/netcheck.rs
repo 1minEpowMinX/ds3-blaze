@@ -75,8 +75,95 @@ const GAME_EXE: &str = "deadspace3.exe";
 const ON_LINK: &str = "0.0.0.0";
 
 /// Windows Firewall keyword for the networks of this PC's own addresses,
-/// which hold the other player on a VPN or a LAN.
+/// each the address under its adapter's mask.
 pub const LOCAL_SUBNET: &str = "LocalSubnet";
+
+/// A VPN's network that [`LOCAL_SUBNET`] leaves out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VpnNetwork {
+    /// The VPN client whose players hold addresses in it.
+    pub vpn: &'static str,
+    pub address: Ipv4Addr,
+    pub prefix_length: u8,
+}
+
+impl VpnNetwork {
+    /// Returns whether the network `address`/`prefix_length` holds this one.
+    fn within(&self, address: Ipv4Addr, prefix_length: u8) -> bool {
+        let mask = |length: u8| u32::MAX.checked_shl(32 - u32::from(length)).unwrap_or(0);
+        prefix_length <= self.prefix_length
+            && u32::from(self.address) & mask(prefix_length)
+                == u32::from(address) & mask(prefix_length)
+    }
+}
+
+impl std::fmt::Display for VpnNetwork {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.address, self.prefix_length)
+    }
+}
+
+/// Networks the firewall rules of [`crate::fix`] admit besides
+/// [`LOCAL_SUBNET`]: those of VPN clients whose adapter holds its address
+/// under a host mask (/32), which reduces [`LOCAL_SUBNET`] to this PC's own
+/// address.
+pub const VPN_NETWORKS: &[VpnNetwork] = &[VpnNetwork {
+    vpn: "Tailscale",
+    address: Ipv4Addr::new(100, 64, 0, 0),
+    prefix_length: 10,
+}];
+
+/// Returns the remote addresses the firewall rules of [`crate::fix`] admit, separated
+/// by commas: [`LOCAL_SUBNET`] and [`VPN_NETWORKS`].
+pub fn admitted_remote() -> String {
+    let mut entries = vec![LOCAL_SUBNET.to_string()];
+    entries.extend(VPN_NETWORKS.iter().map(VpnNetwork::to_string));
+    entries.join(",")
+}
+
+/// Returns the network a Windows Firewall remote address entry names: an
+/// address alone, with a prefix length, or with a mask, as the firewall writes
+/// it; `None` for a keyword, a range or a mask that is not contiguous.
+fn network(entry: &str) -> Option<(Ipv4Addr, u8)> {
+    let (address, suffix) = entry.split_once('/').unwrap_or((entry, "32"));
+    let address = address.parse().ok()?;
+    let prefix_length = match suffix.parse::<Ipv4Addr>() {
+        Ok(mask) => {
+            let bits = u32::from(mask);
+            (bits.leading_ones() == bits.count_ones()).then_some(bits.count_ones())?
+        }
+        Err(_) => suffix.parse().ok().filter(|&length| length <= 32)?,
+    };
+    Some((address, u8::try_from(prefix_length).ok()?))
+}
+
+/// Returns the parts of [`LOCAL_SUBNET`] and [`VPN_NETWORKS`] that `remote`,
+/// a rule's remote addresses, does not admit, [`LOCAL_SUBNET`] first.
+fn missing_remote(remote: &str) -> Vec<String> {
+    let entries: Vec<&str> = remote
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    let mut missing = Vec::new();
+    if !entries
+        .iter()
+        .any(|entry| entry.eq_ignore_ascii_case(LOCAL_SUBNET))
+    {
+        missing.push("the local subnet".to_string());
+    }
+    let networks: Vec<(Ipv4Addr, u8)> = entries.iter().filter_map(|entry| network(entry)).collect();
+    missing.extend(
+        VPN_NETWORKS
+            .iter()
+            .filter(|vpn| {
+                !networks
+                    .iter()
+                    .any(|&(address, length)| vpn.within(address, length))
+            })
+            .map(|vpn| format!("{}'s network {vpn}", vpn.vpn)),
+    );
+    missing
+}
 
 /// How much a finding matters, from least to most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -591,22 +678,41 @@ fn check_program(
     let name = rule_name(&program.fix);
     // Rules of another name belong to the player or the game's installer and
     // are left as they are.
-    let open = rules.iter().find(|rule| {
-        rule.allow && Some(&rule.name) == name.as_ref() && rule.remote.eq_ignore_ascii_case("any")
-    });
-    if let Some(rule) = open {
-        findings.push(
-            Finding::new(
-                Severity::Note,
-                format!(
-                    "rule \"{}\" admits {} ({}) from any address; \
-                     the fix limits it to the local subnet, which holds the other player",
-                    rule.name, program.name, program.role
-                ),
-            )
-            .with_fix(program.fix),
+    let Some(rule) = rules
+        .iter()
+        .find(|rule| rule.allow && Some(&rule.name) == name.as_ref())
+    else {
+        return;
+    };
+    let text = if rule.remote.eq_ignore_ascii_case("any") {
+        let mut admitted = vec!["the local subnet".to_string()];
+        admitted.extend(
+            VPN_NETWORKS
+                .iter()
+                .map(|vpn| format!("{}'s network {vpn}", vpn.vpn)),
         );
-    }
+        format!(
+            "rule \"{}\" admits {} ({}) from any address; the fix limits it to {}",
+            rule.name,
+            program.name,
+            program.role,
+            admitted.join(" and ")
+        )
+    } else {
+        let missing = missing_remote(&rule.remote);
+        if missing.is_empty() {
+            return;
+        }
+        format!(
+            "rule \"{}\" leaves out {} for {} ({}); the fix adds {}",
+            rule.name,
+            missing.join(" and "),
+            program.name,
+            program.role,
+            if missing.len() == 1 { "it" } else { "them" }
+        )
+    };
+    findings.push(Finding::new(Severity::Note, text).with_fix(program.fix));
 }
 
 /// Returns the findings about traffic to `peer`: whether Windows has a route,
@@ -1082,12 +1188,64 @@ mod tests {
 
         game.remote = LOCAL_SUBNET.into();
         serving.remote = LOCAL_SUBNET.into();
-        records.rules = vec![game, serving];
+        records.rules = vec![game.clone(), serving.clone()];
         let findings = local(&records, &setup(Own::Address(OWN)));
         assert!(
             !findings.iter().any(|f| f.text.contains("from any address")),
             "{findings:?}"
         );
+        let widening: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| {
+                f.text
+                    .contains("leaves out Tailscale's network 100.64.0.0/10")
+            })
+            .collect();
+        assert_eq!(widening.len(), 2, "{findings:?}");
+        assert_eq!(widening[0].fix, Some(Fix::GameRule));
+
+        // Windows Firewall writes the network under a mask.
+        game.remote = "LocalSubnet 100.64.0.0/255.192.0.0".into();
+        serving.remote = "LocalSubnet 100.64.0.0/255.192.0.0".into();
+        records.rules = vec![game, serving];
+        let findings = local(&records, &setup(Own::Address(OWN)));
+        assert!(
+            !findings
+                .iter()
+                .any(|f| matches!(f.fix, Some(Fix::GameRule | Fix::ServerRule(_)))),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn remote_entries_are_read_as_networks() {
+        assert_eq!(
+            network("100.64.0.0/255.192.0.0"),
+            Some((Ipv4Addr::new(100, 64, 0, 0), 10))
+        );
+        assert_eq!(
+            network("100.64.0.0/10"),
+            Some((Ipv4Addr::new(100, 64, 0, 0), 10))
+        );
+        assert_eq!(network("26.0.0.1"), Some((Ipv4Addr::new(26, 0, 0, 1), 32)));
+        assert_eq!(network("0.0.0.0/0"), Some((Ipv4Addr::UNSPECIFIED, 0)));
+        assert_eq!(network(LOCAL_SUBNET), None);
+        assert_eq!(network("10.0.0.0/255.0.255.0"), None);
+        assert_eq!(network("10.0.0.1-10.0.0.9"), None);
+    }
+
+    #[test]
+    fn a_wider_network_admits_the_vpn_network() {
+        assert_eq!(
+            missing_remote("LocalSubnet,100.0.0.0/8"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            missing_remote("LocalSubnet 100.100.0.0/16"),
+            ["Tailscale's network 100.64.0.0/10"]
+        );
+        assert_eq!(missing_remote("100.64.0.0/10"), ["the local subnet"]);
+        assert_eq!(admitted_remote(), "LocalSubnet,100.64.0.0/10");
     }
 
     #[test]
