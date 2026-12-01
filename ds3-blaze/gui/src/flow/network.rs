@@ -39,7 +39,12 @@ pub fn check(
         .find(|adapter| adapter.ipv4.contains(&own))
         .map(|adapter| adapter.name.clone());
     let own = Own::Address(own);
-    let setup = Setup { own, server };
+    let setup = Setup {
+        own,
+        server,
+        // The window runs the direct link check itself.
+        checker: std::env::current_exe().ok(),
+    };
     Ok(Network {
         local: netcheck::local(&records, &setup),
         route: peer

@@ -10,7 +10,7 @@ use ds3_blaze_core::components::util;
 use ds3_blaze_core::fire::{FireCodec, Frame, FrameType};
 use ds3_blaze_core::hosts::REDIRECTED;
 use ds3_blaze_core::players::check_nickname;
-use ds3_blaze_core::qos::{NICKNAME_PARAM, NICKNAME_PATH};
+use ds3_blaze_core::qos::{LINK_PATH, NICKNAME_PARAM, NICKNAME_PATH};
 use ds3_blaze_core::redirector::{self, COMPONENT, GET_SERVER_INSTANCE};
 use ds3_blaze_core::server::Ports;
 use futures::{SinkExt, TryStreamExt};
@@ -284,6 +284,39 @@ async fn nickname(qos: SocketAddr, name: &str) -> Result<String, String> {
     nickname_reply(name, status, &body)
 }
 
+/// Asks the server's QoS listener at `qos` to start the host's side of the
+/// direct link check, as [`link_reply`] reads the answer.
+///
+/// # Errors
+///
+/// Returns why the host's side does not start.
+pub async fn request_link(qos: SocketAddr) -> Result<(), String> {
+    let status = within(qos, async {
+        let response = http_get(qos, LINK_PATH).await?;
+        status_and_body(&response)
+            .map(|(status, _)| status)
+            .ok_or_else(|| io::Error::other("the reply is not HTTP"))
+    })
+    .await?;
+    link_reply(status)
+}
+
+/// Reads the HTTP `status` the server answers a link check request with.
+///
+/// # Errors
+///
+/// Returns why the host's side of the check does not start.
+pub fn link_reply(status: u16) -> Result<(), String> {
+    match status {
+        200..=299 => Ok(()),
+        404 => {
+            Err("the host's ds3-blaze starts its check only on this PC's first connection".into())
+        }
+        403 => Err("the host's server does not admit this PC".into()),
+        _ => Err(format!("unexpected answer {status}")),
+    }
+}
+
 /// Sends the bandwidth probe the game sends to `qos` and returns what it
 /// answered.
 async fn qos_udp(qos: SocketAddr) -> io::Result<String> {
@@ -365,6 +398,14 @@ mod tests {
     use super::*;
 
     const HOST: Ipv4Addr = Ipv4Addr::new(26, 0, 0, 1);
+
+    #[test]
+    fn a_link_request_reads_the_host_answer() {
+        assert_eq!(link_reply(204), Ok(()));
+        assert!(link_reply(404).unwrap_err().contains("first connection"));
+        assert!(link_reply(403).unwrap_err().contains("does not admit"));
+        assert_eq!(link_reply(500), Err("unexpected answer 500".into()));
+    }
 
     #[test]
     fn resolving_to_the_expected_address_passes() {

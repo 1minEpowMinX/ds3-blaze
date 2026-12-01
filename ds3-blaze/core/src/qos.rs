@@ -1,10 +1,12 @@
 //! QoS service: HTTP `/qos/qos`, `/qos/firewall`, `/qos/firetype` and the UDP
 //! echo probe the client measures latency and its external address with, plus
-//! [`NICKNAME_PATH`], which takes a guest's nickname.
+//! [`NICKNAME_PATH`], which takes a guest's nickname, and [`LINK_PATH`], which
+//! asks for the direct link check.
 //!
 //! Response bodies of the `/qos` paths follow the XML captured from EA's QoS
 //! servers.
 
+use crate::event::{self, Event};
 use crate::log;
 use crate::players::PlayerBook;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -24,6 +26,9 @@ pub struct Ports {
 pub const NICKNAME_PATH: &str = "/ds3-blaze/name";
 /// Query parameter of [`NICKNAME_PATH`] holding the nickname.
 pub const NICKNAME_PARAM: &str = "n";
+/// Path of the request a guest asks for the direct link check with, before
+/// it starts its own side of the check.
+pub const LINK_PATH: &str = "/ds3-blaze/link";
 
 /// Value of `<firetype>`; Pocket Relay answers Mass Effect 3 clients with it.
 const FIRETYPE: u8 = 2;
@@ -93,6 +98,18 @@ pub fn nickname_answer(players: &PlayerBook, ip: Ipv4Addr, query: &str) -> Resul
     let answer = players.offer(ip, name)?;
     log!("qos", "{ip} calls itself {name}");
     Ok(answer)
+}
+
+/// Answers a [`LINK_PATH`] request from `ip`: sends [`Event::LinkCheck`] and
+/// returns `204 No Content` when the player book admits `ip`, and returns
+/// `403 Forbidden` otherwise.
+pub fn link_answer(players: &PlayerBook, ip: Ipv4Addr) -> &'static str {
+    if !players.admits(ip) {
+        log!("qos", "{ip}: link check refused, address not listed");
+        return "403 Forbidden";
+    }
+    event::send(Event::LinkCheck(ip));
+    "204 No Content"
 }
 
 /// Returns the value of `name` in a `key=value&...` query.
@@ -181,6 +198,16 @@ async fn serve_http(
     log!("qos", "{peer}: GET {target}");
 
     let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+    if path == LINK_PATH {
+        let SocketAddr::V4(peer_v4) = peer else {
+            return;
+        };
+        let status = link_answer(&players, *peer_v4.ip());
+        let response =
+            format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = tcp.write_all(response.as_bytes()).await;
+        return;
+    }
     if path == NICKNAME_PATH {
         let SocketAddr::V4(peer_v4) = peer else {
             return;
@@ -346,6 +373,50 @@ mod tests {
         let qos = get(port, "/qos/qos?qtyp=1").await;
         assert!(qos.contains("X-BLAZE-COMMAND: qos"), "{qos}");
         assert!(qos.contains("<numprobes>0</numprobes>"), "{qos}");
+        stop.cancel();
+    }
+
+    #[test]
+    fn an_admitted_guest_asks_for_the_link_check() {
+        let players = book();
+        players.set_only_allowed(true);
+        let stranger = Ipv4Addr::new(26, 0, 0, 77);
+        let admitted = Ipv4Addr::new(26, 0, 0, 78);
+        players.set_allowed(admitted, true);
+        let mut events = event::subscribe();
+        assert_eq!(link_answer(&players, stranger), "403 Forbidden");
+        assert_eq!(link_answer(&players, admitted), "204 No Content");
+        // Other tests in this process send events too; only this one uses
+        // these addresses.
+        let mut asked = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let Event::LinkCheck(ip) = event
+                && (ip == stranger || ip == admitted)
+            {
+                asked.push(ip);
+            }
+        }
+        assert_eq!(asked, [admitted]);
+    }
+
+    #[tokio::test]
+    async fn the_http_listener_answers_the_link_request() {
+        let http = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = http.local_addr().unwrap().port();
+        let stop = CancellationToken::new();
+        tokio::spawn(serve(
+            http,
+            udp,
+            Ipv4Addr::LOCALHOST,
+            Arc::new(book()),
+            stop.clone(),
+        ));
+        let answer = get(port, LINK_PATH).await;
+        assert_eq!(
+            answer,
+            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
         stop.cancel();
     }
 }

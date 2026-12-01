@@ -59,14 +59,15 @@ The route part sees only routing. A VPN client that drops traffic with filters w
 
 ### P2P check
 
-`p2p` is the exchange `p2p-check` runs: both sides ping each other's address on `GAME_PORT` and answer the other's pings, as the game does. Both players run the same exchange, so the window adds no protocol of its own.
+`p2p` is the exchange `p2p-check` runs: both sides ping each other's address on `GAME_PORT` and answer the other's pings, as the game does. Both players run the same exchange; the only request the windows add is the guest's ask for it, `qos::LINK_PATH`.
 
-The two runs start at the same moment without the players arranging it, because the guest's `reach` is the signal:
+The two runs start at the same moment without the players arranging it, because the guest is the signal:
 
-- The guest's window starts the exchange with the host as soon as `reach` passes.
-- The host's window starts it with an address the first time a Blaze connection arrives from that address (`Event::Connection`), which is the guest's `reach` a moment earlier. Refused connections count too, so the check runs while the host decides whether to let the guest in.
+- The guest's window asks the host's server for the check (`qos::LINK_PATH`), then starts the exchange with the host. It does so when `reach` passes and on each "Check again".
+- The host's window starts it with an address the first time a Blaze connection arrives from that address (`Event::Connection`), which is the guest's `reach` a moment earlier. Refused connections count too, so the check runs while the host decides whether to let the guest in. Later connections start nothing, since the game connects again and again while it holds the port.
+- The host's window also starts it on the guest's ask (`Event::LinkCheck`) unless a run is going on, which covers every run after the first. The server sends the event only for addresses the player book admits.
 
-Each run lasts at most `p2p::DEFAULT_SECONDS`, and the row counts it down. Neither window starts it again by itself; "Check again" runs it on demand, and the other player presses theirs too.
+Each run lasts at most `p2p::DEFAULT_SECONDS`, and the row counts it down. Neither window starts it again by itself; the guest's "Check again" runs it on both PCs, and the host's runs it on the host's alone.
 
 The exchange binds `GAME_PORT`, which the game holds while it runs. A failed bind is reported as "close the game to run the check", which the bind error itself gives, so the window needs no knowledge of the game's process.
 
@@ -140,7 +141,7 @@ The guest's "Connect" runs the route part before the hosts file changes. A route
 
 The direct link is checked before either player starts the game, because the check needs `GAME_PORT`. While it runs, the guest's banner says not to start the game until the countdown ends, and the host's room tile says the same until the check with the guest has finished.
 
-When the host's game is already running as the guest connects, the host's run cannot bind the port and the guest's pings go unanswered. The guest's banner then says that a host whose game is running closes it, and both press "Check again".
+When the host's game is already running as the guest connects, the host's run cannot bind the port and the guest's pings go unanswered. The guest's banner then says that a host whose game is running closes it, and the guest presses "Check again".
 
 The window does not block the game from starting during a check. A passing run ends `LINGER` after both directions work, so the window is a few seconds. The ways to block a launch (an `Image File Execution Options` debugger entry, or ending the game's process) need administrator rights, look like malware to antivirus software, and leave the game unable to start if the window crashes. How the game behaves when it starts while a check holds `GAME_PORT` has not been observed; a check in game would decide whether the banner's warning needs to be stronger.
 

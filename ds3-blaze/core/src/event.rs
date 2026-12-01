@@ -25,6 +25,9 @@ pub enum Event {
     /// A Blaze connection arrived from this address, before the player book
     /// decided whether to admit it.
     Connection(Ipv4Addr),
+    /// A guest the player book admits asked from this address for the direct
+    /// link check.
+    LinkCheck(Ipv4Addr),
 }
 
 /// One log line: local time, tag and text.
