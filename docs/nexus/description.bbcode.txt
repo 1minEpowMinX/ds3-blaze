@@ -1,5 +1,5 @@
 [size=6][b]Short description[/b][/size]
-Play Dead Space 3 co-op with a friend without going through EA's servers. Both of you join the same VPN and open the same small window: one hosts, the other joins, and the game connects you directly.
+Play Dead Space 3 co-op with a friend without going through EA's servers. Both of you join the same VPN or the same local network and open the same small window: one hosts, the other joins, and the game connects you directly.
 
 [size=6][b]The problem[/b][/size]
 Co-op still goes through EA's servers, and for many players it ends in [i]Failed to join game[/i] or a kick some twenty seconds into the session.
@@ -7,7 +7,7 @@ Co-op still goes through EA's servers, and for many players it ends in [i]Failed
 EA's servers only introduce the two players; the game itself runs peer to peer, straight between the two PCs. When either player sits behind a provider-level NAT (CGNAT) or a strict router, the PCs cannot reach each other, and EA's NAT traversal cannot get through it either. The servers are ageing too: two of EA's four quality-of-service sites no longer answer.
 
 [size=6][b]How it works[/b][/size]
-ds3-blaze stands in for the EA servers that bring players together: login, game rooms, matchmaking and the network test. It hands each game the other player's VPN address, so the game traffic travels inside the VPN tunnel and NAT never comes into it.
+ds3-blaze stands in for the EA servers that bring players together: login, game rooms, matchmaking and the network test. It hands each game the other player's address on the VPN or the local network, so the game traffic stays inside the tunnel or the LAN and NAT never comes into it.
 [list]
 [*]The game is launched through the EA App as usual. The mod only changes which server the game asks for a partner.[/*]
 [*]No game file is touched. One line in the Windows [i]hosts[/i] file points the game at the server, and the window takes it out again when you are done.[/*]
@@ -45,7 +45,7 @@ Both players extract the archive into an empty folder of its own, outside the ga
 [size=6][b]Troubleshooting[/b][/size]
 [list]
 [*]A step that fails opens by itself and says what is wrong. [b]Fix it[/b] in the banner applies every fix it found at once, with one Windows prompt.[/*]
-[*]The direct link check runs on both PCs at once, as soon as the guest connects. If it fails, both close the game and the guest presses [b]Check again[/b], which runs it on both PCs again.[/*]
+[*]The direct link check runs on both PCs at once, as soon as the guest connects. If it fails, both close the game and the guest presses [b]Check again[/b], which reruns it on both PCs.[/*]
 [*]If Windows asks whether to let [i]ds3-blaze.exe[/i] through the firewall, allow it.[/*]
 [*]The README inside the archive covers the command line, for checking the network by hand.[/*]
 [/list]

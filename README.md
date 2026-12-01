@@ -1,6 +1,6 @@
 # Dead Space 3 co-op without EA servers
 
-`ds3-blaze` is a local Blaze server for Dead Space 3 co-op on PC. It stands in for the EA servers that bring players together: the redirector, login, game rooms, matchmaking and QoS. Game traffic flows directly between the players over Radmin VPN (or any other VPN that puts them on one subnet), so the ISP's NAT no longer gets in the way.
+`ds3-blaze` is a local Blaze server for Dead Space 3 co-op on PC. It stands in for the EA servers that bring players together: the redirector, login, game rooms, matchmaking and QoS. Game traffic flows directly between the players over Radmin VPN (or any other VPN that puts them on one subnet) or over a local network they share, so the ISP's NAT no longer gets in the way.
 
 Each player needs their own copy of Dead Space 3, bought on Steam or in the EA App. The game is still launched through the EA App, which checks that copy; the server replaces Blaze only and does not check ownership itself. Copies that bypass the EA App are not supported.
 
