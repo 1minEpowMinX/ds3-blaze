@@ -6,6 +6,7 @@
 use ds3_blaze_diag::netcheck::Fix;
 use std::ffi::OsStr;
 use std::io;
+use std::net::Ipv4Addr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE};
@@ -32,7 +33,7 @@ pub fn fix_args(fix: &Fix) -> Vec<String> {
     match fix {
         Fix::GameRule => args.push("game-rule".into()),
         Fix::ProgramRule(program) => args.extend([
-            "server-rule".into(),
+            "program-rule".into(),
             "--program".into(),
             program.display().to_string(),
         ]),
@@ -56,7 +57,7 @@ pub fn fixes_args(fixes: &[Fix]) -> Vec<String> {
         match fix {
             Fix::GameRule => args.push("--game-rule".into()),
             Fix::ProgramRule(program) => {
-                args.extend(["--server-rule".into(), program.display().to_string()])
+                args.extend(["--program-rule".into(), program.display().to_string()])
             }
             Fix::PrivateProfile(address) => {
                 args.extend(["--network-profile".into(), address.to_string()])
@@ -68,7 +69,7 @@ pub fn fixes_args(fixes: &[Fix]) -> Vec<String> {
 
 /// Returns the command line's arguments for pointing the game at `address`
 /// through the hosts file, or back at the EA servers for `None`.
-pub fn hosts_args(address: Option<std::net::Ipv4Addr>) -> Vec<String> {
+pub fn hosts_args(address: Option<Ipv4Addr>) -> Vec<String> {
     match address {
         Some(address) => vec![
             "hosts".into(),
@@ -321,7 +322,7 @@ mod tests {
         ]);
         assert_eq!(
             powershell_command(r"D:\My Games\ds3-blaze-cli.exe", &args),
-            r"& 'D:\My Games\ds3-blaze-cli.exe' fix several --server-rule 'C:\Ann''s Games\ds3-blaze.exe' --network-profile 26.0.0.2"
+            r"& 'D:\My Games\ds3-blaze-cli.exe' fix several --program-rule 'C:\Ann''s Games\ds3-blaze.exe' --network-profile 26.0.0.2"
         );
         assert_eq!(
             powershell_command(r"D:\ds3\ds3-blaze-cli.exe", &hosts_args(None)),
@@ -347,7 +348,7 @@ mod tests {
                 "fix",
                 "several",
                 "--game-rule",
-                "--server-rule",
+                "--program-rule",
                 r"C:\My Games\ds3-blaze.exe",
                 "--network-profile",
                 "26.0.0.2"
