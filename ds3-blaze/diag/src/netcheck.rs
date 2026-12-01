@@ -517,7 +517,7 @@ pub fn local(records: &Records, setup: &Setup) -> Vec<Finding> {
                     (Some(address), "Public") if adapter.is_vpn() => Finding::new(
                         Severity::Note,
                         format!(
-                            "Windows files the network of {} as Public, where the firewall blocks \
+                            "Windows classifies the network of {} as Public, where the firewall blocks \
                              the most inbound traffic; Private suits a network of friends",
                             adapter.label()
                         ),
@@ -528,16 +528,15 @@ pub fn local(records: &Records, setup: &Setup) -> Vec<Finding> {
                     (_, "Public") if setup.server.is_some() => Finding::new(
                         Severity::Warning,
                         format!(
-                            "Windows files the network of {} as Public, a network shared with \
-                             strangers such as a café's or a dormitory's; anyone on it can reach \
-                             the server, so admit only approved players or play over a VPN",
+                            "Windows classifies the network of {} as Public, so anyone on it can reach the \
+                             server; make sure you trust everyone on this network or play over a VPN",
                             adapter.label()
                         ),
                     ),
                     _ => Finding::new(
                         Severity::Ok,
                         format!(
-                            "Windows files the network of {} as {category}, firewall profile {profile}",
+                            "Windows classifies the network of {} as {category}, firewall profile {profile}",
                             adapter.label()
                         ),
                     ),
@@ -1298,7 +1297,7 @@ mod tests {
             .find(|f| f.text.contains("as Public"))
             .expect("a Public finding");
         assert_eq!(public.severity, Severity::Warning, "{public:?}");
-        assert!(public.text.contains("approved players"), "{public:?}");
+        assert!(public.text.contains("play over a VPN"), "{public:?}");
         assert_eq!(public.fix, None);
     }
 
