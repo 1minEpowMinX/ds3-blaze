@@ -85,8 +85,8 @@ struct ModeInput {
 /// Result of work the window started in the background.
 enum Done {
     /// `hosts disable` from the start screen or the closing dialog ended,
-    /// with the command line's exit code.
-    Restored(io::Result<i32>),
+    /// with the command line's result.
+    Restored(io::Result<()>),
     Guest(GuestInput),
     Host(HostInput),
     ServerStarted(io::Result<ServerHandle>),
@@ -112,6 +112,8 @@ pub struct App {
     busy: bool,
     /// What that restore or the last window-side action left to say.
     message: Option<String>,
+    /// The command that repeats that restore, when it ran and failed.
+    message_command: Option<String>,
     closing: Closing,
 }
 
@@ -142,6 +144,7 @@ impl App {
             log: log::init().map_err(|err| format!("the log file cannot be opened: {err}")),
             busy: false,
             message: None,
+            message_command: None,
             closing: Closing::default(),
         };
         #[cfg(debug_assertions)]
@@ -227,6 +230,7 @@ impl App {
     fn restore_hosts(&mut self, ctx: &egui::Context) {
         self.busy = true;
         self.message = None;
+        self.message_command = None;
         let send = self.sink(ctx, Done::Restored);
         self.spawn(async move { send(elevate::run_cli(elevate::hosts_args(None)).await) });
     }
@@ -306,6 +310,7 @@ impl App {
             .as_ref()
             .ok()
             .and_then(|path| path.parent().map(PathBuf::from));
+        self.message_command = None;
         self.message = match folder {
             Some(folder) => std::process::Command::new("explorer")
                 .arg(&folder)
@@ -384,13 +389,14 @@ impl App {
 
     /// Reads the hosts state after `hosts disable`, says what it found and
     /// closes the window when the closing dialog was waiting for it.
-    fn restored(&mut self, ctx: &egui::Context, result: io::Result<i32>) {
+    fn restored(&mut self, ctx: &egui::Context, result: io::Result<()>) {
         self.busy = false;
         if let Screen::Start(form) = &mut self.screen {
             form.refresh();
         }
         let restored = closing::restored(&result, &hosts::status());
         self.message = restored.message;
+        self.message_command = restored.command;
         if self.closing.restore_ended(restored.done) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -533,6 +539,7 @@ impl App {
     fn mode_screen(&mut self, ui: &mut egui::Ui) -> ModeInput {
         let mut input = ModeInput::default();
         let errors = [&self.message, &self.save_error];
+        let command = self.message_command.as_deref();
         match &mut self.screen {
             Screen::Start(_) => {}
             Screen::Guest {
@@ -544,7 +551,7 @@ impl App {
             } => {
                 let busy = flow.busy();
                 input.back = header(ui, &flow.title(), flow.stay());
-                let exit = footer(ui, &flow.exit(), errors);
+                let exit = footer(ui, &flow.exit(), errors, command);
                 if busy {
                     ui.ctx().request_repaint_after(TICK);
                 }
@@ -575,7 +582,7 @@ impl App {
             }
             Screen::Host { flow, folds } => {
                 input.back = header(ui, &flow.title(), flow.stay());
-                let exit = footer(ui, &flow.exit(), errors);
+                let exit = footer(ui, &flow.exit(), errors, command);
                 if flow.busy() {
                     ui.ctx().request_repaint_after(TICK);
                 }
@@ -631,9 +638,14 @@ fn header(ui: &mut egui::Ui, title: &str, stay: Option<&'static str>) -> bool {
 }
 
 /// Draws the footer of a mode's screen with the `errors` the window has to
-/// show above it and the `exit` button at the right, and returns the click
-/// the button gave.
-fn footer(ui: &mut egui::Ui, exit: &Button, errors: [&Option<String>; 2]) -> Option<Click> {
+/// show above it, followed by `command`, and the `exit` button at the right,
+/// and returns the click the button gave.
+fn footer(
+    ui: &mut egui::Ui,
+    exit: &Button,
+    errors: [&Option<String>; 2],
+    command: Option<&str>,
+) -> Option<Click> {
     let mut click = None;
     egui::Panel::bottom("footer")
         .frame(
@@ -645,6 +657,9 @@ fn footer(ui: &mut egui::Ui, exit: &Button, errors: [&Option<String>; 2]) -> Opt
             theme::column(ui, |ui| {
                 for error in errors.into_iter().flatten() {
                     ui.label(RichText::new(error).color(ERROR));
+                }
+                if let Some(command) = command {
+                    row::command(ui, command);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if row::action(ui, exit, 32.0) {
@@ -719,6 +734,9 @@ impl eframe::App for App {
                 }
                 for error in [&self.message, &self.save_error].into_iter().flatten() {
                     ui.label(RichText::new(error).color(ERROR));
+                }
+                if let Some(command) = &self.message_command {
+                    row::command(ui, command);
                 }
             });
         } else {

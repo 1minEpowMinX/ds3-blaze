@@ -4,6 +4,7 @@
 
 pub mod blaze;
 pub mod components;
+pub mod elevation;
 pub mod event;
 pub mod fire;
 pub mod game;

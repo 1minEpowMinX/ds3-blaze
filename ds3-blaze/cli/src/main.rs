@@ -8,6 +8,7 @@
 mod proxy;
 
 use clap::{Args, Parser, Subcommand};
+use ds3_blaze_core::elevation;
 use ds3_blaze_core::event::{self, Event};
 use ds3_blaze_core::hosts::{self, Action, State};
 use ds3_blaze_core::log;
@@ -397,11 +398,17 @@ async fn p2p_check(args: P2pArgs) -> io::Result<()> {
     }
 }
 
-/// Returns `err` with the hint to run the command as administrator when its
-/// kind is [`io::ErrorKind::PermissionDenied`], and `err` itself otherwise.
+/// Returns `err` as [`hinting_administrator`] does for this process.
 fn needing_administrator(err: io::Error) -> io::Error {
+    hinting_administrator(err, elevation::is_elevated())
+}
+
+/// Returns `err` with the hint to run the command as administrator when its
+/// kind is [`io::ErrorKind::PermissionDenied`] and the process is not
+/// `elevated`, and `err` itself otherwise.
+fn hinting_administrator(err: io::Error, elevated: bool) -> io::Error {
     match err.kind() {
-        io::ErrorKind::PermissionDenied => io::Error::new(
+        io::ErrorKind::PermissionDenied if !elevated => io::Error::new(
             err.kind(),
             format!("{err}; run this command in a console run as administrator"),
         ),
@@ -654,6 +661,18 @@ mod tests {
         assert!(player("26.0.0.2= ").is_err());
         assert!(player("26.0.0.2=Isaac Clarke").is_err());
         assert!(player("26.0.2=Carver").is_err());
+    }
+
+    #[test]
+    fn only_a_process_without_rights_is_told_to_run_as_administrator() {
+        let denied = || io::Error::new(io::ErrorKind::PermissionDenied, "denied");
+        assert_eq!(
+            hinting_administrator(denied(), false).to_string(),
+            "denied; run this command in a console run as administrator"
+        );
+        assert_eq!(hinting_administrator(denied(), true).to_string(), "denied");
+        let other = hinting_administrator(io::Error::other("broken"), false);
+        assert_eq!(other.to_string(), "broken");
     }
 
     #[test]

@@ -2,6 +2,8 @@
 //! ds3-blaze: the close waits until the player says whether to restore the
 //! EA servers first, and until that restore ends.
 
+use crate::elevate::Failure;
+use crate::flow::checks;
 use crate::flow::start::points_at_ds3_blaze;
 use ds3_blaze_core::hosts::State;
 use std::io;
@@ -44,6 +46,8 @@ pub struct Restored {
     pub done: bool,
     /// What the window says about the restore, `None` when all went well.
     pub message: Option<String>,
+    /// The PowerShell command that repeats a restore that ran and failed.
+    pub command: Option<String>,
 }
 
 impl Closing {
@@ -96,18 +100,20 @@ impl Closing {
 }
 
 /// Returns what a restore that ended with `result` left behind, `state`
-/// being the hosts file read after it; the exit code alone is not trusted.
-pub fn restored(result: &io::Result<i32>, state: &io::Result<State>) -> Restored {
+/// being the hosts file read after it; the result alone is not trusted.
+pub fn restored(result: &io::Result<()>, state: &io::Result<State>) -> Restored {
     let still = state.as_ref().is_ok_and(points_at_ds3_blaze);
-    let message = match (result, state) {
-        (Err(err), _) => Some(err.to_string()),
-        (Ok(_), Ok(state)) if still => Some(format!("The EA servers were not restored: {state}")),
-        (Ok(_), Err(err)) => Some(format!("The hosts file cannot be read: {err}")),
-        (Ok(_), Ok(_)) => None,
+    let failure = result.as_ref().err().map(Failure::from);
+    let message = match (&failure, state) {
+        (Some(failure), _) => Some(checks::sentence(&failure.text)),
+        (None, Ok(state)) if still => Some(format!("The EA servers were not restored: {state}")),
+        (None, Err(err)) => Some(format!("The hosts file cannot be read: {err}")),
+        (None, Ok(_)) => None,
     };
     Restored {
         done: result.is_ok() && !still,
         message,
+        command: failure.and_then(|failure| failure.command),
     }
 }
 
@@ -175,15 +181,16 @@ mod tests {
 
     #[test]
     fn a_restore_is_judged_by_the_hosts_file() {
-        let back = restored(&Ok(0), &Ok(State::EaServers));
+        let back = restored(&Ok(()), &Ok(State::EaServers));
         assert_eq!(
             back,
             Restored {
                 done: true,
-                message: None
+                message: None,
+                command: None
             }
         );
-        let still = restored(&Ok(0), &Ok(State::Redirected(HOST)));
+        let still = restored(&Ok(()), &Ok(State::Redirected(HOST)));
         assert!(!still.done);
         assert!(
             still
@@ -192,7 +199,7 @@ mod tests {
                 .starts_with("The EA servers were not restored")
         );
         let refused = restored(&Err(io::Error::other("cancelled")), &Ok(State::EaServers));
-        assert_eq!(refused.message.as_deref(), Some("cancelled"));
+        assert_eq!(refused.message.as_deref(), Some("Cancelled"));
         assert!(!refused.done);
     }
 }
