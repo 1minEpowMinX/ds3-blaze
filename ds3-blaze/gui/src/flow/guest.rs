@@ -50,7 +50,7 @@ const LINK_NOTE: &str = "The host's window runs the same check at the same time"
 
 /// What the guest's link step adds when nothing arrived either way.
 const SILENT_HINT: &str = "if the host's game is running, it holds the port the check needs: \
-                           the host closes the game, then both press Check again";
+                           the host closes the game, then you press Check again";
 
 /// What reaches the guest's steps.
 #[derive(Debug)]

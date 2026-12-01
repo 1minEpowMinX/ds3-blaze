@@ -346,6 +346,7 @@ impl App {
                 match events.recv().await {
                     Ok(Event::Log(line)) => send_host(HostInput::Log(line.to_string())),
                     Ok(Event::Connection(ip)) => send_host(HostInput::Connection(ip)),
+                    Ok(Event::LinkCheck(ip)) => send_host(HostInput::LinkCheck(ip)),
                     Ok(Event::Changed) => send_changed(()),
                     // A later snapshot shows whatever the missed events changed.
                     Err(RecvError::Lagged(_)) => send_changed(()),

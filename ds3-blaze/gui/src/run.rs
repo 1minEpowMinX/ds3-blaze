@@ -66,6 +66,11 @@ pub async fn guest(action: GuestAction, send: impl Fn(GuestInput) + Send + Sync)
             GuestInput::Reach(reach::run(host, host, Ports::default(), Some(&name)).await)
         }
         GuestAction::Exchange { peer } => {
+            // The request starts the host's side; a host that does not take
+            // it started its side on this PC's first connection, and the
+            // check shows whether one runs.
+            let qos = SocketAddr::from((peer, Ports::default().qos.http));
+            let _ = reach::request_link(qos).await;
             GuestInput::Exchange(exchange(peer, |report| send(GuestInput::Progress(report))).await)
         }
     };

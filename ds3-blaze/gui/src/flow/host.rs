@@ -51,11 +51,11 @@ const DONE: [&str; 4] = [
 pub const LOG_LINES: usize = 100;
 
 /// What the open link step says beside "Check again".
-const LINK_NOTE: &str = "The guest's Connect starts the same check here";
+const LINK_NOTE: &str = "The guest's Connect or Check again starts the same check here";
 
 /// What the host's link step adds when nothing arrived either way.
-const SILENT_HINT: &str = "the guest's check runs when the guest presses Connect; \
-                           to run both checks at once again, both press Check again";
+const SILENT_HINT: &str = "the check runs here whenever the guest presses Connect or \
+                           Check again, unless the game runs here and holds the port it needs";
 
 /// The addresses an exchange has started with, so that each starts one.
 #[derive(Clone, Debug, Default)]
@@ -86,6 +86,8 @@ pub enum HostInput {
     SelfReach(Vec<Report>),
     /// A Blaze connection arrived from this address.
     Connection(Ipv4Addr),
+    /// The guest at this address asked for the direct link check.
+    LinkCheck(Ipv4Addr),
     Snapshot(Snapshot),
     /// A log line as the console shows it.
     Log(String),
@@ -477,6 +479,7 @@ impl HostFlow {
                 Vec::new()
             }
             HostInput::Connection(ip) => self.connection(ip, now),
+            HostInput::LinkCheck(ip) => self.link_check(ip, now),
             HostInput::Snapshot(snapshot) => {
                 self.snapshot = snapshot;
                 // The link's title names the guest by the server's name.
@@ -736,9 +739,26 @@ impl HostFlow {
     }
 
     fn connection(&mut self, ip: Ipv4Addr, now: Instant) -> Vec<HostAction> {
+        // The game connects again and again while it plays, and holds the
+        // port the check needs, so only the first connection starts one.
         if !self.trigger.first(ip, self.own) {
             return Vec::new();
         }
+        self.check_link(ip, now)
+    }
+
+    fn link_check(&mut self, ip: Ipv4Addr, now: Instant) -> Vec<HostAction> {
+        // A request after the guest's first connection arrives while the
+        // check that connection started still runs.
+        if self.link.running() || ip.is_loopback() || ip == self.own {
+            return Vec::new();
+        }
+        self.trigger.first(ip, self.own);
+        self.check_link(ip, now)
+    }
+
+    /// Checks the route to `ip` and starts the exchange with it.
+    fn check_link(&mut self, ip: Ipv4Addr, now: Instant) -> Vec<HostAction> {
         self.route.clear();
         let mut actions = vec![HostAction::Route {
             own: self.own,
@@ -1124,6 +1144,38 @@ mod tests {
             flow.session().unwrap().room,
             "Wait until the check with the guest ends"
         );
+    }
+
+    #[test]
+    fn a_guest_asking_for_the_link_check_starts_one_whenever_none_runs() {
+        let mut flow = serving();
+        let now = Instant::now();
+        let checks = [
+            HostAction::Route {
+                own: OWN,
+                peer: GUEST,
+            },
+            HostAction::Exchange { peer: GUEST },
+        ];
+        assert_eq!(flow.apply(HostInput::Connection(GUEST), now), checks);
+        // The guest's request after its first connection finds the check running.
+        assert!(flow.apply(HostInput::LinkCheck(GUEST), now).is_empty());
+        flow.apply(HostInput::Exchange(Ok(Outcome::default())), now);
+        // A later Connect or Check again on the guest's PC.
+        assert_eq!(flow.apply(HostInput::LinkCheck(GUEST), now), checks);
+        assert!(
+            flow.apply(HostInput::LinkCheck(Ipv4Addr::LOCALHOST), now)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_link_request_before_any_connection_leaves_none_to_start() {
+        let mut flow = serving();
+        let now = Instant::now();
+        assert_eq!(flow.apply(HostInput::LinkCheck(GUEST), now).len(), 2);
+        flow.apply(HostInput::Exchange(Ok(Outcome::default())), now);
+        assert!(flow.apply(HostInput::Connection(GUEST), now).is_empty());
     }
 
     #[test]
