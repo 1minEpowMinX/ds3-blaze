@@ -500,9 +500,10 @@ pub fn other_vpn_adapters<'a>(records: &'a Records, own: &Own) -> Vec<&'a Adapte
 }
 
 /// Returns the findings about this PC: the player's VPN adapter, other VPN
-/// adapters that are up, the network profile of the player's adapter, and the
+/// adapters that are up, the network profile of the player's adapter, the
 /// firewall rules for the game and, with [`Setup::server`], the server in that
-/// profile.
+/// profile, and the rules ds3-blaze owns for the executable that runs the
+/// direct link check, or the server without one.
 pub fn local(records: &Records, setup: &Setup) -> Vec<Finding> {
     let mut findings = Vec::new();
     let own_adapters = records.own_adapters(&setup.own);
@@ -606,6 +607,9 @@ pub fn local(records: &Records, setup: &Setup) -> Vec<Finding> {
     for profile in profiles {
         check_firewall(records, setup, profile, &mut findings);
     }
+    if let Some(home) = setup.checker.as_deref().or(setup.server.as_deref()) {
+        check_ownership(records, home, &mut findings);
+    }
     findings
 }
 
@@ -685,6 +689,7 @@ fn check_firewall(records: &Records, setup: &Setup, profile: &str, findings: &mu
         && server != Some(checker)
     {
         check_blocks(records, state, checker, findings);
+        check_checker_rule(records, state, checker, findings);
     }
     if let Some(server) = server {
         let runs_server = |rule: &Rule| same_path(&rule.program, server);
@@ -722,14 +727,130 @@ fn check_blocks(
             && same_path(&rule.program, checker)
     });
     for block in blocks {
-        findings.push(Finding::new(
-            Severity::Problem,
+        let text = format!(
+            "rule \"{}\" blocks inbound UDP to {} (the direct link check) in the {} profile; ",
+            block.name,
+            checker.display(),
+            state.name
+        );
+        findings.push(if block.owned() && block.from_prompt() {
+            Finding::new(
+                Severity::Problem,
+                format!(
+                    "{text}Windows added it when its prompt to let the program through was \
+                     cancelled, and the fix removes it"
+                ),
+            )
+            .with_fix(Fix::ProgramRule(checker.to_path_buf()))
+        } else {
+            Finding::new(
+                Severity::Problem,
+                format!("{text}block rules win over allow rules, disable or delete it"),
+            )
+        });
+    }
+}
+
+/// Adds a note offering the program rule for `checker`, the executable that
+/// runs the direct link check, when no rule names it in the firewall profile
+/// `state` and that profile blocks inbound traffic by default.
+fn check_checker_rule(
+    records: &Records,
+    state: &FirewallProfile,
+    checker: &Path,
+    findings: &mut Vec<Finding>,
+) {
+    // Windows asks to let a program through only when it opens a port while
+    // no rule names it and the profile blocks inbound traffic.
+    let named = records
+        .rules
+        .iter()
+        .any(|rule| rule.applies_inbound(&state.name) && same_path(&rule.program, checker));
+    if !state.blocks_inbound || named {
+        return;
+    }
+    findings.push(
+        Finding::new(
+            Severity::Note,
             format!(
-                "rule \"{}\" blocks inbound UDP to {} (the direct link check) in the {} profile; \
-                 block rules win over allow rules, disable or delete it",
-                block.name,
+                "no rule names {} (the direct link check) in the {} profile, so Windows asks to \
+                 let it through when the check starts; the fix adds a rule for the local subnet \
+                 and the VPN networks",
                 checker.display(),
                 state.name
+            ),
+        )
+        .with_fix(Fix::ProgramRule(checker.to_path_buf())),
+    );
+}
+
+/// Adds the findings about the rules ds3-blaze owns beside `home`'s own rule:
+/// the allow rules Windows's prompt added for `home`, which admit any address,
+/// ds3-blaze's rules for `home` under another name, and the owned rules of
+/// other folders, which carry no fix of their own.
+fn check_ownership(records: &Records, home: &Path, findings: &mut Vec<Finding>) {
+    let fix = Fix::ProgramRule(home.to_path_buf());
+    let prompted = records
+        .rules
+        .iter()
+        .filter(|rule| rule.allow && rule.from_prompt() && same_path(&rule.program, home))
+        .count();
+    if prompted > 0 {
+        let (rules, admit) = if prompted == 1 {
+            ("a rule".to_string(), "it admits")
+        } else {
+            (format!("{prompted} rules"), "they admit")
+        };
+        findings.push(
+            Finding::new(
+                Severity::Note,
+                format!(
+                    "Windows added {rules} for {} when it asked to let it through, and {admit} any \
+                     address; the fix replaces them with one rule for the local subnet and the VPN \
+                     networks",
+                    home.display()
+                ),
+            )
+            .with_fix(fix.clone()),
+        );
+    }
+    let current = rule_name(&fix);
+    for older in records.rules.iter().filter(|rule| {
+        rule.ours() && same_path(&rule.program, home) && Some(&rule.name) != current.as_ref()
+    }) {
+        findings.push(
+            Finding::new(
+                Severity::Note,
+                format!(
+                    "rule \"{}\" is an older rule of ds3-blaze for {}; the fix replaces it",
+                    older.name,
+                    home.display()
+                ),
+            )
+            .with_fix(fix.clone()),
+        );
+    }
+    // The folder's first spelling is shown; Windows writes the prompt's rules
+    // in lower case.
+    let mut folders = std::collections::BTreeMap::new();
+    for rule in records
+        .rules
+        .iter()
+        .filter(|rule| rule.owned() && !same_folder(&rule.program, home))
+    {
+        if let Some(folder) = Path::new(&rule.program).parent() {
+            let shown = folder.display().to_string();
+            folders.entry(shown.to_lowercase()).or_insert(shown);
+        }
+    }
+    for folder in folders.into_values() {
+        // A fix here would hold the setup open for an unused folder; the next
+        // program rule removes these anyway.
+        findings.push(Finding::new(
+            Severity::Note,
+            format!(
+                "rules for a ds3-blaze copy in {folder} remain; this copy's next rule change \
+                 removes them"
             ),
         ));
     }
@@ -764,14 +885,25 @@ fn check_program(
         let covering: Vec<&&Rule> = rules.iter().filter(|r| r.covers(protocol)).collect();
         // Block rules win over allow rules in Windows Firewall.
         if let Some(block) = covering.iter().find(|r| !r.allow) {
-            findings.push(Finding::new(
-                Severity::Problem,
-                format!(
-                    "rule \"{}\" blocks inbound {protocol} to {} ({}) in the {profile} profile; \
-                     block rules win over allow rules, disable or delete it",
-                    block.name, program.name, program.role
-                ),
-            ));
+            let text = format!(
+                "rule \"{}\" blocks inbound {protocol} to {} ({}) in the {profile} profile; ",
+                block.name, program.name, program.role
+            );
+            findings.push(if block.owned() && block.from_prompt() {
+                Finding::new(
+                    Severity::Problem,
+                    format!(
+                        "{text}Windows added it when its prompt to let the program through was \
+                         cancelled, and the fix removes it"
+                    ),
+                )
+                .with_fix(program.fix.clone())
+            } else {
+                Finding::new(
+                    Severity::Problem,
+                    format!("{text}block rules win over allow rules, disable or delete it"),
+                )
+            });
         } else if let Some(allow) = covering.first() {
             let ports =
                 if allow.local_ports.eq_ignore_ascii_case("any") || allow.local_ports.is_empty() {
@@ -1265,6 +1397,107 @@ mod tests {
         }
     }
 
+    fn window() -> PathBuf {
+        PathBuf::from(r"C:\Games\ds3-blaze\ds3-blaze.exe")
+    }
+
+    /// Returns a rule Windows's prompt added for `program`, as it records it.
+    fn prompted(program: &Path, protocol: &str, allow: bool) -> Rule {
+        let path = program.display().to_string().to_lowercase();
+        Rule {
+            name: "ds3-blaze".into(),
+            id: format!("{protocol} Query User{{E9BAF71F-3FDD-4F15-A476-C788670C037D}}{path}"),
+            ..rule(&path, protocol, allow)
+        }
+    }
+
+    /// Returns the findings for `rules` on a host whose Public profile blocks
+    /// inbound traffic by default.
+    fn host_findings(rules: Vec<Rule>) -> Vec<Finding> {
+        let mut records = records(None, vec![radmin()]);
+        records.firewall = public_firewall(true);
+        records.rules = rules;
+        local(&records, &setup(Own::Address(OWN)))
+    }
+
+    fn finding_with<'a>(findings: &'a [Finding], text: &str) -> &'a Finding {
+        findings
+            .iter()
+            .find(|finding| finding.text.contains(text))
+            .unwrap_or_else(|| panic!("no finding with {text:?} in {findings:?}"))
+    }
+
+    #[test]
+    fn rules_the_prompt_added_are_replaced() {
+        let findings = host_findings(vec![
+            prompted(&window(), "TCP", true),
+            prompted(&window(), "UDP", true),
+        ]);
+        let note = finding_with(
+            &findings,
+            r"Windows added 2 rules for C:\Games\ds3-blaze\ds3-blaze.exe",
+        );
+        assert_eq!(note.severity, Severity::Note);
+        assert_eq!(note.fix, Some(Fix::ProgramRule(window())));
+        // The prompt's rules let the server through until the fix runs.
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.text.starts_with("no rule allows") && f.text.contains("Blaze and QoS")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn a_block_rule_the_prompt_added_offers_the_fix() {
+        let findings = host_findings(vec![prompted(&window(), "TCP", false)]);
+        let problem = finding_with(&findings, "Windows added it when its prompt");
+        assert_eq!(problem.severity, Severity::Problem);
+        assert_eq!(problem.fix, Some(Fix::ProgramRule(window())));
+    }
+
+    #[test]
+    fn a_block_rule_the_player_named_has_no_fix() {
+        let mut block = rule(&window().display().to_string(), "TCP", false);
+        block.name = "Block ds3".into();
+        block.id = "{X}".into();
+        let findings = host_findings(vec![block]);
+        let problem = finding_with(&findings, "disable or delete it");
+        assert_eq!(problem.fix, None);
+    }
+
+    #[test]
+    fn an_older_rule_name_is_replaced() {
+        let mut older = rule(&window().display().to_string(), "Any", true);
+        older.name = "ds3-blaze: allow ds3-blaze.exe (server)".into();
+        older.remote = "LocalSubnet 100.64.0.0/255.192.0.0".into();
+        let findings = host_findings(vec![older]);
+        let note = finding_with(&findings, "is an older rule of ds3-blaze");
+        assert_eq!(note.fix, Some(Fix::ProgramRule(window())));
+    }
+
+    #[test]
+    fn other_copies_rules_are_named_without_a_fix() {
+        let old = PathBuf::from(r"C:\Games\ds3-blaze-0.2.0\ds3-blaze.exe");
+        let mut ours_old = rule(&old.display().to_string(), "Any", true);
+        ours_old.name = "ds3-blaze: allow ds3-blaze.exe (server)".into();
+        ours_old.id = "{C}".into();
+        let mut cli = rule(r"C:\Games\ds3-blaze\ds3-blaze-cli.exe", "Any", true);
+        cli.name = "ds3-blaze: allow ds3-blaze-cli.exe".into();
+        let findings = host_findings(vec![ours_old, prompted(&old, "TCP", true), cli]);
+        let leftovers: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.text.contains("ds3-blaze copy in"))
+            .collect();
+        assert_eq!(leftovers.len(), 1, "{findings:?}");
+        assert!(
+            leftovers[0].text.contains(r"C:\Games\ds3-blaze-0.2.0"),
+            "{findings:?}"
+        );
+        assert_eq!(leftovers[0].severity, Severity::Note);
+        assert_eq!(leftovers[0].fix, None);
+    }
+
     #[test]
     fn parse_reads_the_rules_internal_name() {
         let records = Records::parse(
@@ -1594,15 +1827,12 @@ mod tests {
             "{findings:?}"
         );
 
-        // Without a block rule the window needs no rule of its own.
+        // Without a rule naming it, Windows asks when the check starts.
         records.rules.clear();
         let findings = local(&records, &guest);
-        assert!(
-            !findings
-                .iter()
-                .any(|f| f.text.contains("direct link check")),
-            "{findings:?}"
-        );
+        let note = finding_with(&findings, "no rule names");
+        assert_eq!(note.severity, Severity::Note);
+        assert_eq!(note.fix, Some(Fix::ProgramRule(window.clone())));
     }
 
     #[test]
