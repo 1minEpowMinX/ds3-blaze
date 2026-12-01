@@ -219,8 +219,10 @@ pub enum Severity {
 pub enum Fix {
     /// Allows inbound UDP on the game's P2P port.
     GameRule,
-    /// Allows inbound traffic to the server's executable at this path.
-    ServerRule(PathBuf),
+    /// Makes the firewall rule of the ds3-blaze executable at this path the
+    /// only one of ds3-blaze's for its copy, as
+    /// [`crate::fix::program_rule_plan`] picks the rules it removes.
+    ProgramRule(PathBuf),
     /// Sets the network of the adapter holding this address to Private.
     PrivateProfile(Ipv4Addr),
 }
@@ -693,7 +695,7 @@ fn check_firewall(records: &Records, setup: &Setup, profile: &str, findings: &mu
                 name: server.display().to_string(),
                 role: "Blaze and QoS",
                 protocols: &["TCP", "UDP"],
-                fix: Fix::ServerRule(server.to_path_buf()),
+                fix: Fix::ProgramRule(server.to_path_buf()),
             },
             &runs_server,
             findings,
@@ -1402,7 +1404,7 @@ mod tests {
         game.local_ports = GAME_PORT.to_string();
         let mut serving = rule(&server.display().to_string(), "Any", true);
         serving.name =
-            crate::fix::rule_name(&Fix::ServerRule(server.clone())).expect("a rule name");
+            crate::fix::rule_name(&Fix::ProgramRule(server.clone())).expect("a rule name");
         records.rules = vec![game.clone(), serving.clone()];
         let findings = local(&records, &setup(Own::Address(OWN)));
         let narrowing: Vec<&Finding> = findings
@@ -1412,7 +1414,7 @@ mod tests {
         assert_eq!(narrowing.len(), 2, "{findings:?}");
         assert!(narrowing.iter().all(|f| f.severity == Severity::Note));
         assert_eq!(narrowing[0].fix, Some(Fix::GameRule));
-        assert_eq!(narrowing[1].fix, Some(Fix::ServerRule(server)));
+        assert_eq!(narrowing[1].fix, Some(Fix::ProgramRule(server)));
 
         game.remote = LOCAL_SUBNET.into();
         serving.remote = LOCAL_SUBNET.into();
@@ -1440,7 +1442,7 @@ mod tests {
         assert!(
             !findings
                 .iter()
-                .any(|f| matches!(f.fix, Some(Fix::GameRule | Fix::ServerRule(_)))),
+                .any(|f| matches!(f.fix, Some(Fix::GameRule | Fix::ProgramRule(_)))),
             "{findings:?}"
         );
     }
@@ -1528,7 +1530,7 @@ mod tests {
                 .0
                 .contains("inbound UDP to C:\\Games\\ds3-blaze\\ds3-blaze.exe")
         );
-        assert_eq!(fixes[1].1, &Some(Fix::ServerRule(server)));
+        assert_eq!(fixes[1].1, &Some(Fix::ProgramRule(server)));
         assert!(mentions(&findings, Severity::Ok, "allows inbound TCP"));
 
         records.firewall = public_firewall(false);

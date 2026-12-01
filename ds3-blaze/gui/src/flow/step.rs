@@ -77,7 +77,8 @@ impl Button {
     /// Returns the button that applies `fix`.
     pub fn fix(fix: &Fix) -> Button {
         let label = match fix {
-            Fix::GameRule | Fix::ServerRule(_) => "Add rule",
+            Fix::GameRule => "Add rule",
+            Fix::ProgramRule(_) => "Set rule",
             Fix::PrivateProfile(_) => "Make private",
         };
         Button::elevated(label, Click::Fix(fix.clone()))

@@ -427,7 +427,7 @@ fn run_fix(command: FixCommand) -> io::Result<()> {
     let fix = match command {
         FixCommand::GameRule => Fix::GameRule,
         FixCommand::ServerRule { program } => {
-            Fix::ServerRule(program.map_or_else(std::env::current_exe, Ok)?)
+            Fix::ProgramRule(program.map_or_else(std::env::current_exe, Ok)?)
         }
         FixCommand::NetworkProfile { address } => Fix::PrivateProfile(address),
         FixCommand::Several {
@@ -452,7 +452,7 @@ fn several(
     if game_rule {
         fixes.push(Fix::GameRule);
     }
-    fixes.extend(server_rule.map(Fix::ServerRule));
+    fixes.extend(server_rule.map(Fix::ProgramRule));
     fixes.extend(network_profile.map(Fix::PrivateProfile));
     fixes
 }
@@ -552,10 +552,10 @@ fn fix_command_from(fix: &Fix, invoked: &str, current_exe: Option<&std::path::Pa
     let exe = shell_exe(invoked);
     match fix {
         Fix::GameRule => format!("{exe} fix game-rule"),
-        Fix::ServerRule(program) if Some(program.as_path()) == current_exe => {
+        Fix::ProgramRule(program) if Some(program.as_path()) == current_exe => {
             format!("{exe} fix server-rule")
         }
-        Fix::ServerRule(program) => {
+        Fix::ProgramRule(program) => {
             format!("{exe} fix server-rule --program \"{}\"", program.display())
         }
         Fix::PrivateProfile(address) => format!("{exe} fix network-profile --address {address}"),
@@ -687,7 +687,7 @@ mod tests {
         );
         assert_eq!(
             fix_command_from(
-                &Fix::ServerRule(exe.into()),
+                &Fix::ProgramRule(exe.into()),
                 &exe.display().to_string(),
                 Some(exe)
             ),
@@ -695,7 +695,7 @@ mod tests {
         );
         assert_eq!(
             fix_command_from(
-                &Fix::ServerRule(r"D:\gui.exe".into()),
+                &Fix::ProgramRule(r"D:\gui.exe".into()),
                 "ds3-blaze",
                 Some(exe)
             ),

@@ -31,7 +31,7 @@ pub fn fix_args(fix: &Fix) -> Vec<String> {
     let mut args = vec!["fix".to_string()];
     match fix {
         Fix::GameRule => args.push("game-rule".into()),
-        Fix::ServerRule(program) => args.extend([
+        Fix::ProgramRule(program) => args.extend([
             "server-rule".into(),
             "--program".into(),
             program.display().to_string(),
@@ -55,7 +55,7 @@ pub fn fixes_args(fixes: &[Fix]) -> Vec<String> {
     for fix in fixes {
         match fix {
             Fix::GameRule => args.push("--game-rule".into()),
-            Fix::ServerRule(program) => {
+            Fix::ProgramRule(program) => {
                 args.extend(["--server-rule".into(), program.display().to_string()])
             }
             Fix::PrivateProfile(address) => {
@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn a_powershell_command_runs_the_program_by_its_full_path() {
         let args = fixes_args(&[
-            Fix::ServerRule(r"C:\Ann's Games\ds3-blaze.exe".into()),
+            Fix::ProgramRule(r"C:\Ann's Games\ds3-blaze.exe".into()),
             Fix::PrivateProfile(std::net::Ipv4Addr::new(26, 0, 0, 2)),
         ]);
         assert_eq!(
@@ -338,7 +338,7 @@ mod tests {
     fn several_fixes_run_as_fix_several() {
         let fixes = [
             Fix::GameRule,
-            Fix::ServerRule(r"C:\My Games\ds3-blaze.exe".into()),
+            Fix::ProgramRule(r"C:\My Games\ds3-blaze.exe".into()),
             Fix::PrivateProfile(std::net::Ipv4Addr::new(26, 0, 0, 2)),
         ];
         assert_eq!(
