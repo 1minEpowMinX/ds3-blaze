@@ -30,7 +30,7 @@ A blocking firewall rule is a problem, since it takes precedence over allowing o
 - it leaves through this PC's VPN adapter, and the address lies in that adapter's network, with no gateway in between;
 - a UDP socket sending to the other player picks this PC's VPN address as its source.
 
-When the route fails while another VPN adapter is up, that adapter is named as the likely cause.
+When the route fails while another VPN adapter is up, that adapter is named as a possible cause. Many VPN clients keep their adapter up while disconnected, so the findings about another adapter hold only while its VPN is connected.
 
 ## Fixes
 

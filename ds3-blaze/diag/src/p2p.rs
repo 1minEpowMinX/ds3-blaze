@@ -105,8 +105,8 @@ impl Outcome {
             .map(|name| format!("\"{name}\""))
             .collect();
         Some(format!(
-            "{text}; another VPN is up on this PC ({}) and may drop the traffic, \
-             disconnect it and run the check again",
+            "{text}; this PC has another VPN adapter ({}), whose VPN may drop the traffic \
+             while connected: disconnect it and run the check again",
             names.join(", ")
         ))
     }
@@ -230,7 +230,7 @@ mod tests {
                 .failure(&adapters)
                 .expect("a failure");
             assert!(
-                text.contains("another VPN is up on this PC (\"ProtonVPN\", \"WireGuard\")"),
+                text.contains("this PC has another VPN adapter (\"ProtonVPN\", \"WireGuard\")"),
                 "{text}"
             );
         }
