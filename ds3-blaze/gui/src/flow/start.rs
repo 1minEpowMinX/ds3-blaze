@@ -42,12 +42,13 @@ pub struct Form {
 }
 
 impl Form {
-    /// Returns a form for `name` with this PC's adapters and hosts state, the
-    /// first address of the first adapter chosen.
-    pub fn read(name: String) -> Form {
+    /// Returns a form for `name` with this PC's adapters and hosts state,
+    /// `address` chosen while an adapter holds it and the first address of the
+    /// first adapter otherwise.
+    pub fn read(name: String, address: Option<Ipv4Addr>) -> Form {
         let mut form = Form {
             name,
-            address: None,
+            address,
             adapters: Vec::new(),
             hosts: Err(String::new()),
             choosing: false,
@@ -63,6 +64,12 @@ impl Form {
     pub fn refresh(&mut self) {
         self.adapters = vpn::adapters().map(vpn::choices).unwrap_or_default();
         self.hosts = hosts::status().map_err(|err| err.to_string());
+        self.settle_address();
+    }
+
+    /// Keeps the chosen address while an adapter holds it and takes the first
+    /// address otherwise.
+    fn settle_address(&mut self) {
         if self.holder().is_none() {
             self.address = addresses(&self.adapters).next().map(|(ip, _)| ip);
         }
@@ -201,6 +208,26 @@ mod tests {
         assert_eq!(shown(&form), [OWN]);
         form.all = true;
         assert_eq!(shown(&form), [OWN, WIFI]);
+    }
+
+    #[test]
+    fn a_chosen_address_stays_while_an_adapter_holds_it() {
+        let mut form = form("Carver", Some(WIFI), State::EaServers);
+        form.adapters.push(adapter("Wi-Fi", "Intel Wireless", WIFI));
+        form.settle_address();
+        assert_eq!(
+            form.address,
+            Some(WIFI),
+            "the Wi-Fi stays chosen over the VPN"
+        );
+
+        form.adapters.pop();
+        form.settle_address();
+        assert_eq!(
+            form.address,
+            Some(OWN),
+            "a lost address gives way to the first"
+        );
     }
 
     #[test]

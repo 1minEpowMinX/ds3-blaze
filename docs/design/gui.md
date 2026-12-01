@@ -89,7 +89,7 @@ The protocol test in `diag/tests/protocol` runs the game's client sequence (logi
 
 The start screen asks for the player's name and address on the VPN or the LAN in one card and offers the two modes as large cards below it: host a game, or join a friend.
 
-The player's own address is chosen here once, for both modes. Players on one router without a VPN play over their network adapter's address, so the window's texts say "the VPN or the LAN" wherever they name the network. The first address `vpn::choices` returns is taken and shown as one line with its adapter's name and "Change", which opens the list of VPN adapters and of the adapter holding the chosen address, with the others behind "Show all adapters". Without an adapter to choose, the line asks the player to connect the VPN or the network and offers "Read adapters again". When another VPN adapter is up beside the chosen one, a line under the address says that another VPN can take over the other player's traffic.
+The player's own address is chosen here once, for both modes. Players on one router without a VPN play over their network adapter's address, so the window's texts say "the VPN or the LAN" wherever they name the network. The address chosen last, kept in the settings, is taken again while an adapter holds it, and the first address `vpn::choices` returns otherwise, so going back from a mode or opening the window again keeps a Wi-Fi address the player preferred to a VPN's. It is shown as one line with its adapter's name and "Change", which opens the list of VPN adapters and of the adapter holding the chosen address, with the others behind "Show all adapters". Without an adapter to choose, the line asks the player to connect the VPN or the network and offers "Read adapters again". When another VPN adapter is up beside the chosen one, a line under the address says that another VPN can take over the other player's traffic.
 
 A name the rule refuses says why under the name field, and the cards stay disabled. Each card is one button, for the keyboard and screen readers as well as the mouse. When the hosts file holds ds3-blaze entries while no server or connection is active, as after a crash, a notice offers "Restore EA servers"; otherwise the screen says nothing about the hosts file.
 
@@ -169,7 +169,7 @@ A button that starts such a run carries a shield before its label and the hover 
 
 ### Settings
 
-`ds3-blaze.toml` next to the executable keeps the player's name, the last mode, the last host address and the names the host gave known players. The archive is meant to be unpacked into a folder of its own, where the logs already go. The settings file does not affect the command line, which stays predictable for tests.
+`ds3-blaze.toml` next to the executable keeps the player's name, the last mode, this PC's last address, the last host address and the names the host gave known players. The archive is meant to be unpacked into a folder of its own, where the logs already go. The settings file does not affect the command line, which stays predictable for tests.
 
 ### Closing
 
