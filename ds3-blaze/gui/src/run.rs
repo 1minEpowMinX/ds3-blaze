@@ -53,9 +53,9 @@ pub async fn guest(action: GuestAction, send: impl Fn(GuestInput) + Send + Sync)
         GuestAction::ReadHosts => {
             GuestInput::Hosts(blocking(hosts::status).await.and_then(|result| result))
         }
-        GuestAction::WriteHosts(address) => {
-            GuestInput::Elevated(elevate::run_cli(elevate::hosts_args(Some(address))).await)
-        }
+        GuestAction::Prepare { hosts, program } => GuestInput::Elevated(
+            elevate::run_cli(elevate::prepare_args(hosts, program.as_deref())).await,
+        ),
         GuestAction::RestoreHosts => {
             GuestInput::Elevated(elevate::run_cli(elevate::hosts_args(None)).await)
         }
