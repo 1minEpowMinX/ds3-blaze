@@ -1,7 +1,7 @@
 //! Changes to the Windows network settings that resolve a finding of the
 //! network check; each needs administrator rights.
 
-use crate::netcheck::Fix;
+use crate::netcheck::{Fix, admitted_remote};
 use crate::p2p::GAME_PORT;
 use crate::powershell::{self, ACCESS_DENIED};
 use std::io;
@@ -65,12 +65,14 @@ pub fn apply(fix: &Fix) -> io::Result<()> {
 }
 
 /// Returns the lines that replace the inbound allow rule `name` with one
-/// limited by `filter`, in every firewall profile.
+/// limited by `filter`, in every firewall profile, admitting the addresses
+/// [`admitted_remote`] names only.
 fn replace_rule(name: &str, filter: &str) -> String {
     let name = quoted(name);
+    let remote = admitted_remote();
     format!(
         "Remove-NetFirewallRule -DisplayName {name} -ErrorAction SilentlyContinue\n\
-         New-NetFirewallRule -DisplayName {name} -Direction Inbound -Action Allow -Profile Any {filter} | Out-Null\n"
+         New-NetFirewallRule -DisplayName {name} -Direction Inbound -Action Allow -Profile Any -RemoteAddress {remote} {filter} | Out-Null\n"
     )
 }
 
@@ -106,6 +108,20 @@ mod tests {
         assert!(script.contains(&format!("New-NetFirewallRule -DisplayName '{name}'")));
         assert!(script.contains(&format!("-Protocol UDP -LocalPort {GAME_PORT}")));
         assert!(script.contains("-Direction Inbound -Action Allow -Profile Any"));
+    }
+
+    #[test]
+    fn every_rule_admits_the_local_subnet_and_the_vpn_networks_only() {
+        for fix in [
+            Fix::GameRule,
+            Fix::ServerRule(PathBuf::from(r"C:\Games\ds3-blaze.exe")),
+        ] {
+            let script = script(&fix);
+            assert!(
+                script.contains("-RemoteAddress LocalSubnet,100.64.0.0/10 "),
+                "{script}"
+            );
+        }
     }
 
     #[test]

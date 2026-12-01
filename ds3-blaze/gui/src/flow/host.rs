@@ -958,6 +958,32 @@ mod tests {
     }
 
     #[test]
+    fn a_note_that_offers_a_fix_keeps_the_setup_open() {
+        let now = Instant::now();
+        let mut flow = flow();
+        let note = Finding {
+            severity: ds3_blaze_diag::netcheck::Severity::Note,
+            text: "rule admits any address".into(),
+            fix: Some(Fix::GameRule),
+        };
+        for input in [
+            HostInput::Click(Click::StartServer),
+            HostInput::Network(Ok(Network {
+                local: vec![note],
+                ..Network::default()
+            })),
+            HostInput::Hosts(Ok(State::Redirected(Ipv4Addr::LOCALHOST))),
+            HostInput::Started(Ok(Ports::default())),
+            HostInput::SelfReach(Vec::new()),
+        ] {
+            flow.apply(input, now);
+        }
+        assert!(!flow.setup_done());
+        assert_eq!(flow.steps()[LINK].status, Status::Warning);
+        assert_eq!(flow.banner().text, "Almost there");
+    }
+
+    #[test]
     fn host_waits_for_friends() {
         let banner = ready().banner();
         assert_eq!(banner.tone, Tone::Neutral);

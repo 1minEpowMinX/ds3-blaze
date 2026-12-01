@@ -7,6 +7,7 @@
 //! PowerShell modules, read by [`SCRIPT`] as `|`-separated records and parsed
 //! into [`Records`]; both parts work on the parsed records only.
 
+use crate::fix::rule_name;
 use crate::p2p::GAME_PORT;
 use crate::powershell;
 use ds3_blaze_core::vpn::is_vpn;
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 /// Records: `ROUTE|alias|description|local ip|prefix length|next hop|destination|ifindex`,
 /// `ADAPTER|name|description|ifindex|ipv4 list|network category`,
 /// `FIREWALL|profile|enabled|default inbound action`,
-/// `RULE|program|name|direction|action|enabled|profiles|protocol|local ports`
+/// `RULE|program|name|direction|action|enabled|profiles|protocol|local ports|remote addresses`
 /// for the rules bound to the game's or a ds3-blaze executable and for those
 /// whose local ports name the game's port, `THIRDPARTY|product`.
 const SCRIPT: &str = r#"param([string]$Peer, [string]$GamePort)
@@ -46,15 +47,22 @@ Get-NetFirewallApplicationFilter | Where-Object { $_.Program -match '(?i)\\(dead
     $program = $_.Program
     $_ | Get-NetFirewallRule | ForEach-Object {
         $ports = $_ | Get-NetFirewallPortFilter
-        "RULE|$(Clean $program)|$(Clean $_.DisplayName)|$($_.Direction)|$($_.Action)|$($_.Enabled)|$(Clean $_.Profile)|$(Clean $ports.Protocol)|$(Clean $ports.LocalPort)"
+        "RULE|$(Clean $program)|$(Clean $_.DisplayName)|$($_.Direction)|$($_.Action)|$($_.Enabled)|$(Clean $_.Profile)|$(Clean $ports.Protocol)|$(Clean $ports.LocalPort)|$(Clean ($_ | Get-NetFirewallAddressFilter).RemoteAddress)"
     }
 }
-Get-NetFirewallPortFilter -Protocol UDP | Where-Object { $_.LocalPort -contains $GamePort } | ForEach-Object {
-    $ports = $_
-    $_ | Get-NetFirewallRule | ForEach-Object {
-        $program = ($_ | Get-NetFirewallApplicationFilter).Program
-        "RULE|$(Clean $program)|$(Clean $_.DisplayName)|$($_.Direction)|$($_.Action)|$($_.Enabled)|$(Clean $_.Profile)|$(Clean $ports.Protocol)|$(Clean $ports.LocalPort)"
-    }
+# Get-NetFirewallPortFilter on its own is denied without administrator rights,
+# and under SilentlyContinue it then lists nothing; the firewall's COM API
+# lists every rule without them. Its numbers and '*' are written as the
+# NetSecurity cmdlets write them: direction 1 is inbound, protocol 17 is UDP,
+# action 1 is Allow, profile bits 1, 2 and 4 are Domain, Private and Public.
+$names = @{ 1 = 'Domain'; 2 = 'Private'; 4 = 'Public' }
+(New-Object -ComObject HNetCfg.FwPolicy2).Rules | Where-Object { $_.Direction -eq 1 -and $_.Protocol -eq 17 -and ($_.LocalPorts -split ',') -contains $GamePort } | ForEach-Object {
+    $program = if ($_.ApplicationName) { $_.ApplicationName } else { 'Any' }
+    $action = if ($_.Action -eq 1) { 'Allow' } else { 'Block' }
+    $mask = $_.Profiles
+    $scope = if (($mask -band 7) -eq 7) { 'Any' } else { (@(1, 2, 4) | Where-Object { $mask -band $_ } | ForEach-Object { $names[$_] }) -join ', ' }
+    $remote = if ($_.RemoteAddresses -eq '*') { 'Any' } else { $_.RemoteAddresses -replace ',', ' ' }
+    "RULE|$(Clean $program)|$(Clean $_.Name)|Inbound|$action|$($_.Enabled)|$(Clean $scope)|UDP|$(Clean $_.LocalPorts)|$(Clean $remote)"
 }
 Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct | ForEach-Object { "THIRDPARTY|$(Clean $_.displayName)" }
 "#;
@@ -65,6 +73,97 @@ const GAME_EXE: &str = "deadspace3.exe";
 
 /// Next hop of a route to an address on the adapter's own network.
 const ON_LINK: &str = "0.0.0.0";
+
+/// Windows Firewall keyword for the networks of this PC's own addresses,
+/// each the address under its adapter's mask.
+pub const LOCAL_SUBNET: &str = "LocalSubnet";
+
+/// A VPN's network that [`LOCAL_SUBNET`] leaves out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VpnNetwork {
+    /// The VPN client whose players hold addresses in it.
+    pub vpn: &'static str,
+    pub address: Ipv4Addr,
+    pub prefix_length: u8,
+}
+
+impl VpnNetwork {
+    /// Returns whether the network `address`/`prefix_length` holds this one.
+    fn within(&self, address: Ipv4Addr, prefix_length: u8) -> bool {
+        let mask = |length: u8| u32::MAX.checked_shl(32 - u32::from(length)).unwrap_or(0);
+        prefix_length <= self.prefix_length
+            && u32::from(self.address) & mask(prefix_length)
+                == u32::from(address) & mask(prefix_length)
+    }
+}
+
+impl std::fmt::Display for VpnNetwork {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.address, self.prefix_length)
+    }
+}
+
+/// Networks the firewall rules of [`crate::fix`] admit besides
+/// [`LOCAL_SUBNET`]: those of VPN clients whose adapter holds its address
+/// under a host mask (/32), which reduces [`LOCAL_SUBNET`] to this PC's own
+/// address.
+pub const VPN_NETWORKS: &[VpnNetwork] = &[VpnNetwork {
+    vpn: "Tailscale",
+    address: Ipv4Addr::new(100, 64, 0, 0),
+    prefix_length: 10,
+}];
+
+/// Returns the remote addresses the firewall rules of [`crate::fix`] admit, separated
+/// by commas: [`LOCAL_SUBNET`] and [`VPN_NETWORKS`].
+pub fn admitted_remote() -> String {
+    let mut entries = vec![LOCAL_SUBNET.to_string()];
+    entries.extend(VPN_NETWORKS.iter().map(VpnNetwork::to_string));
+    entries.join(",")
+}
+
+/// Returns the network a Windows Firewall remote address entry names: an
+/// address alone, with a prefix length, or with a mask, as the firewall writes
+/// it; `None` for a keyword, a range or a mask that is not contiguous.
+fn network(entry: &str) -> Option<(Ipv4Addr, u8)> {
+    let (address, suffix) = entry.split_once('/').unwrap_or((entry, "32"));
+    let address = address.parse().ok()?;
+    let prefix_length = match suffix.parse::<Ipv4Addr>() {
+        Ok(mask) => {
+            let bits = u32::from(mask);
+            (bits.leading_ones() == bits.count_ones()).then_some(bits.count_ones())?
+        }
+        Err(_) => suffix.parse().ok().filter(|&length| length <= 32)?,
+    };
+    Some((address, u8::try_from(prefix_length).ok()?))
+}
+
+/// Returns the parts of [`LOCAL_SUBNET`] and [`VPN_NETWORKS`] that `remote`,
+/// a rule's remote addresses, does not admit, [`LOCAL_SUBNET`] first.
+fn missing_remote(remote: &str) -> Vec<String> {
+    let entries: Vec<&str> = remote
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    let mut missing = Vec::new();
+    if !entries
+        .iter()
+        .any(|entry| entry.eq_ignore_ascii_case(LOCAL_SUBNET))
+    {
+        missing.push("the local subnet".to_string());
+    }
+    let networks: Vec<(Ipv4Addr, u8)> = entries.iter().filter_map(|entry| network(entry)).collect();
+    missing.extend(
+        VPN_NETWORKS
+            .iter()
+            .filter(|vpn| {
+                !networks
+                    .iter()
+                    .any(|&(address, length)| vpn.within(address, length))
+            })
+            .map(|vpn| format!("{}'s network {vpn}", vpn.vpn)),
+    );
+    missing
+}
 
 /// How much a finding matters, from least to most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -195,6 +294,9 @@ pub struct Rule {
     /// `Any`, `TCP`, `UDP` or a protocol number.
     pub protocol: String,
     pub local_ports: String,
+    /// Remote addresses the rule admits: `Any`, a keyword such as
+    /// [`LOCAL_SUBNET`], or addresses separated by spaces.
+    pub remote: String,
 }
 
 impl Rule {
@@ -277,6 +379,7 @@ impl Records {
                     profiles: field(6),
                     protocol: field(7),
                     local_ports: field(8),
+                    remote: field(9),
                 }),
                 "THIRDPARTY" => records.third_party.push(field(1)),
                 _ => {}
@@ -393,7 +496,10 @@ pub fn local(records: &Records, setup: &Setup) -> Vec<Finding> {
                     Own::AnyVpn => adapter.ipv4.first().copied(),
                 };
                 findings.push(match (address, profile) {
-                    (Some(address), "Public") => Finding::new(
+                    // A physical network filed as Public may be shared with
+                    // strangers, so only a VPN's is offered the Private
+                    // profile.
+                    (Some(address), "Public") if adapter.is_vpn() => Finding::new(
                         Severity::Note,
                         format!(
                             "Windows files the network of {} as Public, where the firewall blocks \
@@ -569,6 +675,44 @@ fn check_program(
             );
         }
     }
+    let name = rule_name(&program.fix);
+    // Rules of another name belong to the player or the game's installer and
+    // are left as they are.
+    let Some(rule) = rules
+        .iter()
+        .find(|rule| rule.allow && Some(&rule.name) == name.as_ref())
+    else {
+        return;
+    };
+    let text = if rule.remote.eq_ignore_ascii_case("any") {
+        let mut admitted = vec!["the local subnet".to_string()];
+        admitted.extend(
+            VPN_NETWORKS
+                .iter()
+                .map(|vpn| format!("{}'s network {vpn}", vpn.vpn)),
+        );
+        format!(
+            "rule \"{}\" admits {} ({}) from any address; the fix limits it to {}",
+            rule.name,
+            program.name,
+            program.role,
+            admitted.join(" and ")
+        )
+    } else {
+        let missing = missing_remote(&rule.remote);
+        if missing.is_empty() {
+            return;
+        }
+        format!(
+            "rule \"{}\" leaves out {} for {} ({}); the fix adds {}",
+            rule.name,
+            missing.join(" and "),
+            program.name,
+            program.role,
+            if missing.len() == 1 { "it" } else { "them" }
+        )
+    };
+    findings.push(Finding::new(Severity::Note, text).with_fix(program.fix));
 }
 
 /// Returns the findings about traffic to `peer`: whether Windows has a route,
@@ -771,7 +915,7 @@ mod tests {
             ADAPTER|Ethernet|Realtek|3||\r\n\
             FIREWALL|Public|True|NotConfigured\r\n\
             FIREWALL|Private|False|Allow\r\n\
-            RULE|C:\\Games\\deadspace3.exe|Dead Space 3|Inbound|Allow|True|Private, Public|UDP|Any\r\n\
+            RULE|C:\\Games\\deadspace3.exe|Dead Space 3|Inbound|Allow|True|Private, Public|UDP|Any|LocalSubnet\r\n\
             THIRDPARTY|Some Firewall\r\n\
             noise from a module\r\n\
             \r\n";
@@ -793,6 +937,7 @@ mod tests {
         let rule = &records.rules[0];
         assert!(rule.inbound && rule.allow && rule.enabled);
         assert_eq!(rule.profiles, "Private, Public");
+        assert_eq!(rule.remote, LOCAL_SUBNET);
         assert_eq!(records.third_party, ["Some Firewall"]);
     }
 
@@ -960,6 +1105,7 @@ mod tests {
             profiles: "Public".into(),
             protocol: protocol.into(),
             local_ports: "Any".into(),
+            remote: "Any".into(),
         }
     }
 
@@ -1001,6 +1147,117 @@ mod tests {
             .expect("a Public finding");
         assert_eq!(public.severity, Severity::Note);
         assert_eq!(public.fix, Some(Fix::PrivateProfile(OWN)));
+    }
+
+    #[test]
+    fn public_physical_network_keeps_its_profile() {
+        let mut wifi = wifi();
+        wifi.category = Some("Public".into());
+        let address = wifi.ipv4[0];
+        let records = records(None, vec![wifi]);
+        let findings = local(&records, &setup(Own::Address(address)));
+        let public = findings
+            .iter()
+            .find(|f| f.text.contains("as Public"))
+            .expect("a Public finding");
+        assert_eq!(public.severity, Severity::Ok, "{public:?}");
+        assert_eq!(public.fix, None);
+    }
+
+    #[test]
+    fn own_rule_open_to_any_address_is_narrowed() {
+        let server = setup(Own::Address(OWN)).server.expect("a server");
+        let mut records = records(None, vec![radmin()]);
+        records.firewall = public_firewall(true);
+        let mut game = rule("Any", "UDP", true);
+        game.name = crate::fix::rule_name(&Fix::GameRule).expect("a rule name");
+        game.local_ports = GAME_PORT.to_string();
+        let mut serving = rule(&server.display().to_string(), "Any", true);
+        serving.name =
+            crate::fix::rule_name(&Fix::ServerRule(server.clone())).expect("a rule name");
+        records.rules = vec![game.clone(), serving.clone()];
+        let findings = local(&records, &setup(Own::Address(OWN)));
+        let narrowing: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| f.text.contains("from any address"))
+            .collect();
+        assert_eq!(narrowing.len(), 2, "{findings:?}");
+        assert!(narrowing.iter().all(|f| f.severity == Severity::Note));
+        assert_eq!(narrowing[0].fix, Some(Fix::GameRule));
+        assert_eq!(narrowing[1].fix, Some(Fix::ServerRule(server)));
+
+        game.remote = LOCAL_SUBNET.into();
+        serving.remote = LOCAL_SUBNET.into();
+        records.rules = vec![game.clone(), serving.clone()];
+        let findings = local(&records, &setup(Own::Address(OWN)));
+        assert!(
+            !findings.iter().any(|f| f.text.contains("from any address")),
+            "{findings:?}"
+        );
+        let widening: Vec<&Finding> = findings
+            .iter()
+            .filter(|f| {
+                f.text
+                    .contains("leaves out Tailscale's network 100.64.0.0/10")
+            })
+            .collect();
+        assert_eq!(widening.len(), 2, "{findings:?}");
+        assert_eq!(widening[0].fix, Some(Fix::GameRule));
+
+        // Windows Firewall writes the network under a mask.
+        game.remote = "LocalSubnet 100.64.0.0/255.192.0.0".into();
+        serving.remote = "LocalSubnet 100.64.0.0/255.192.0.0".into();
+        records.rules = vec![game, serving];
+        let findings = local(&records, &setup(Own::Address(OWN)));
+        assert!(
+            !findings
+                .iter()
+                .any(|f| matches!(f.fix, Some(Fix::GameRule | Fix::ServerRule(_)))),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn remote_entries_are_read_as_networks() {
+        assert_eq!(
+            network("100.64.0.0/255.192.0.0"),
+            Some((Ipv4Addr::new(100, 64, 0, 0), 10))
+        );
+        assert_eq!(
+            network("100.64.0.0/10"),
+            Some((Ipv4Addr::new(100, 64, 0, 0), 10))
+        );
+        assert_eq!(network("26.0.0.1"), Some((Ipv4Addr::new(26, 0, 0, 1), 32)));
+        assert_eq!(network("0.0.0.0/0"), Some((Ipv4Addr::UNSPECIFIED, 0)));
+        assert_eq!(network(LOCAL_SUBNET), None);
+        assert_eq!(network("10.0.0.0/255.0.255.0"), None);
+        assert_eq!(network("10.0.0.1-10.0.0.9"), None);
+    }
+
+    #[test]
+    fn a_wider_network_admits_the_vpn_network() {
+        assert_eq!(
+            missing_remote("LocalSubnet,100.0.0.0/8"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            missing_remote("LocalSubnet 100.100.0.0/16"),
+            ["Tailscale's network 100.64.0.0/10"]
+        );
+        assert_eq!(missing_remote("100.64.0.0/10"), ["the local subnet"]);
+        assert_eq!(admitted_remote(), "LocalSubnet,100.64.0.0/10");
+    }
+
+    #[test]
+    fn rule_of_another_name_open_to_any_address_is_left_alone() {
+        let mut records = records(None, vec![radmin()]);
+        records.firewall = public_firewall(true);
+        records.rules = vec![rule(r"C:\Games\deadspace3.exe", "UDP", true)];
+        let findings = local(&records, &setup(Own::Address(OWN)));
+        assert!(
+            !findings.iter().any(|f| f.text.contains("from any address")),
+            "{findings:?}"
+        );
     }
 
     #[test]
