@@ -453,7 +453,8 @@ pub fn local(records: &Records, setup: &Setup) -> Vec<Finding> {
             Severity::Problem,
             match setup.own {
                 Own::Address(address) => format!(
-                    "no adapter that is up holds {address}: connect the VPN, or choose the address it gives this PC"
+                    "no adapter that is up holds {address}: connect the VPN or the network that \
+                     gives this PC that address, or choose another"
                 ),
                 Own::AnyVpn => "no VPN adapter is up: connect the VPN".into(),
             },
@@ -463,7 +464,12 @@ pub fn local(records: &Records, setup: &Setup) -> Vec<Finding> {
         findings.push(Finding::new(
             Severity::Ok,
             format!(
-                "VPN adapter {} is up with {}",
+                "{} {} is up with {}",
+                if adapter.is_vpn() {
+                    "VPN adapter"
+                } else {
+                    "network adapter"
+                },
                 adapter.label(),
                 adapter.addresses()
             ),
@@ -788,7 +794,8 @@ pub fn route(
         return vec![Finding::new(
             Severity::Problem,
             format!(
-                "Windows has no route to {peer}: the VPN is not connected or the address is wrong"
+                "Windows has no route to {peer}: this PC is not on the other player's network, \
+                 the VPN or the LAN, or the address is wrong"
             ),
         )];
     };
@@ -1231,6 +1238,21 @@ mod tests {
             .expect("a Public finding");
         assert_eq!(public.severity, Severity::Note);
         assert_eq!(public.fix, Some(Fix::PrivateProfile(OWN)));
+    }
+
+    #[test]
+    fn a_lan_adapter_is_not_called_a_vpn_adapter() {
+        let wifi = wifi();
+        let address = wifi.ipv4[0];
+        let findings = local(&records(None, vec![wifi]), &setup(Own::Address(address)));
+        assert!(
+            mentions(&findings, Severity::Ok, "network adapter \"Wi-Fi\""),
+            "{findings:?}"
+        );
+        assert!(
+            !mentions(&findings, Severity::Ok, "VPN adapter"),
+            "{findings:?}"
+        );
     }
 
     #[test]

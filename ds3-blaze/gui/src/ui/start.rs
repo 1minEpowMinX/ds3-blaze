@@ -17,7 +17,7 @@ pub fn show(form: &mut Form, ui: &mut egui::Ui, busy: bool) -> Option<StartClick
     let mut click = None;
     ui.add_space(24.0);
     ui.label(RichText::new("ds3-blaze").size(30.0).color(STRONG));
-    ui.label(RichText::new("Dead Space 3 co-op over a VPN").color(WEAK));
+    ui.label(RichText::new("Dead Space 3 co-op over a VPN or a LAN").color(WEAK));
 
     theme::section(ui, "You");
     let mut name_problem = None;
@@ -35,7 +35,7 @@ pub fn show(form: &mut Form, ui: &mut egui::Ui, busy: bool) -> Option<StartClick
             ui.label(RichText::new(problem).color(RED));
         }
         ui.add_space(12.0);
-        caption(ui, "VPN address");
+        caption(ui, "Address on the VPN or the LAN");
         address_problem = address(form, ui, &mut click);
     });
     ui.add_space(6.0);

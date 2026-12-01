@@ -125,11 +125,11 @@ pub struct GuestFlow {
 pub fn parse_host(typed: &str, own: Ipv4Addr) -> Result<Ipv4Addr, String> {
     let typed = typed.trim();
     if typed.is_empty() {
-        return Err("Type the host's VPN address".into());
+        return Err("Type the host's address".into());
     }
     match typed.parse::<Ipv4Addr>() {
         Ok(address) if address != own && !address.is_unspecified() => Ok(address),
-        Ok(_) => Err("Type the host's VPN address, not your own".into()),
+        Ok(_) => Err("Type the host's address, not your own".into()),
         Err(_) => Err(format!("{typed} is not an IPv4 address")),
     }
 }
@@ -574,17 +574,14 @@ mod tests {
     #[test]
     fn a_typed_host_address_is_parsed_or_refused() {
         assert_eq!(parse_host(" 26.0.0.1 ", OWN), Ok(HOST));
-        assert_eq!(
-            parse_host("  ", OWN),
-            Err("Type the host's VPN address".into())
-        );
+        assert_eq!(parse_host("  ", OWN), Err("Type the host's address".into()));
         assert_eq!(
             parse_host("26.0.0.2", OWN),
-            Err("Type the host's VPN address, not your own".into())
+            Err("Type the host's address, not your own".into())
         );
         assert_eq!(
             parse_host("0.0.0.0", OWN),
-            Err("Type the host's VPN address, not your own".into())
+            Err("Type the host's address, not your own".into())
         );
         assert_eq!(
             parse_host("26.0.0", OWN),

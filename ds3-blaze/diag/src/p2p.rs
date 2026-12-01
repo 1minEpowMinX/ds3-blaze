@@ -92,8 +92,9 @@ impl Outcome {
                  this PC's firewall drops incoming UDP"
             }
             (false, false) => {
-                "nothing arrived either way: check the VPN connection, the other player's address \
-                 and both firewalls, and that the check runs on both PCs at once"
+                "nothing arrived either way: check the other player's address, both firewalls \
+                 (third-party ones too), the VPN or, on a LAN, a router that keeps Wi-Fi \
+                 devices apart, and that the check runs on both PCs at once"
             }
         };
         if self.answered > 0 || other_vpn_adapters.is_empty() {

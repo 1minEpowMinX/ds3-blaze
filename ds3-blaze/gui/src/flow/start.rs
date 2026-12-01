@@ -107,11 +107,9 @@ impl Form {
     /// Returns why no address is chosen, `None` once one is.
     pub fn address_problem(&self) -> Option<String> {
         if addresses(&self.adapters).next().is_none() {
-            return Some("Connect your VPN first".into());
+            return Some("Connect the VPN or the network first".into());
         }
-        self.address
-            .is_none()
-            .then(|| "Choose your VPN address".into())
+        self.address.is_none().then(|| "Choose your address".into())
     }
 
     /// Returns whether the hosts file holds ds3-blaze entries, which on the
@@ -185,12 +183,12 @@ mod tests {
         let mut without = form("Carver", None, State::EaServers);
         assert_eq!(
             without.address_problem().as_deref(),
-            Some("Choose your VPN address")
+            Some("Choose your address")
         );
         without.adapters.clear();
         assert_eq!(
             without.address_problem().as_deref(),
-            Some("Connect your VPN first")
+            Some("Connect the VPN or the network first")
         );
     }
 
