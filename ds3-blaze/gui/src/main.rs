@@ -12,6 +12,8 @@ mod levels;
 #[cfg(debug_assertions)]
 mod preview;
 mod run;
+#[cfg(test)]
+mod scenario;
 mod settings;
 mod ui;
 
