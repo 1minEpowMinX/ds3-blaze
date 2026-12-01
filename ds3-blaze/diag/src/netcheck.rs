@@ -50,12 +50,19 @@ Get-NetFirewallApplicationFilter | Where-Object { $_.Program -match '(?i)\\(dead
         "RULE|$(Clean $program)|$(Clean $_.DisplayName)|$($_.Direction)|$($_.Action)|$($_.Enabled)|$(Clean $_.Profile)|$(Clean $ports.Protocol)|$(Clean $ports.LocalPort)|$(Clean ($_ | Get-NetFirewallAddressFilter).RemoteAddress)"
     }
 }
-Get-NetFirewallPortFilter -Protocol UDP | Where-Object { $_.LocalPort -contains $GamePort } | ForEach-Object {
-    $ports = $_
-    $_ | Get-NetFirewallRule | ForEach-Object {
-        $program = ($_ | Get-NetFirewallApplicationFilter).Program
-        "RULE|$(Clean $program)|$(Clean $_.DisplayName)|$($_.Direction)|$($_.Action)|$($_.Enabled)|$(Clean $_.Profile)|$(Clean $ports.Protocol)|$(Clean $ports.LocalPort)|$(Clean ($_ | Get-NetFirewallAddressFilter).RemoteAddress)"
-    }
+# Get-NetFirewallPortFilter on its own is denied without administrator rights,
+# and under SilentlyContinue it then lists nothing; the firewall's COM API
+# lists every rule without them. Its numbers and '*' are written as the
+# NetSecurity cmdlets write them: direction 1 is inbound, protocol 17 is UDP,
+# action 1 is Allow, profile bits 1, 2 and 4 are Domain, Private and Public.
+$names = @{ 1 = 'Domain'; 2 = 'Private'; 4 = 'Public' }
+(New-Object -ComObject HNetCfg.FwPolicy2).Rules | Where-Object { $_.Direction -eq 1 -and $_.Protocol -eq 17 -and ($_.LocalPorts -split ',') -contains $GamePort } | ForEach-Object {
+    $program = if ($_.ApplicationName) { $_.ApplicationName } else { 'Any' }
+    $action = if ($_.Action -eq 1) { 'Allow' } else { 'Block' }
+    $mask = $_.Profiles
+    $scope = if (($mask -band 7) -eq 7) { 'Any' } else { (@(1, 2, 4) | Where-Object { $mask -band $_ } | ForEach-Object { $names[$_] }) -join ', ' }
+    $remote = if ($_.RemoteAddresses -eq '*') { 'Any' } else { $_.RemoteAddresses -replace ',', ' ' }
+    "RULE|$(Clean $program)|$(Clean $_.Name)|Inbound|$action|$($_.Enabled)|$(Clean $scope)|UDP|$(Clean $_.LocalPorts)|$(Clean $remote)"
 }
 Get-CimInstance -Namespace root/SecurityCenter2 -ClassName FirewallProduct | ForEach-Object { "THIRDPARTY|$(Clean $_.displayName)" }
 "#;

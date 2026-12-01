@@ -8,7 +8,7 @@ The window runs these checks itself, in its Network, Host's server and Direct li
 .\ds3-blaze-cli.exe net-check --peer <other PC's VPN address> --address <this PC's VPN address>
 ```
 
-The command reads the Windows settings through PowerShell (NetTCPIP, NetAdapter, NetSecurity) and prints its findings in two parts, each line marked `[ok]`, `[note]`, `[warning]` or `[problem]`. It fails when a finding is a problem.
+The command reads the Windows settings through PowerShell (NetTCPIP, NetAdapter, NetSecurity and the Windows Firewall COM API), without administrator rights, and prints its findings in two parts, each line marked `[ok]`, `[note]`, `[warning]` or `[problem]`. It fails when a finding is a problem.
 
 `--address` names this PC's VPN address. Without it, any adapter whose name looks like a VPN client's counts as this PC's; with it, only the adapter holding that address does, so another VPN that takes over the other player's address is caught whatever its adapter is called.
 
