@@ -16,11 +16,11 @@ The command reads the Windows settings through PowerShell (NetTCPIP, NetAdapter,
 
 - the adapter holding this PC's VPN address is up;
 - other VPN adapters that are up, as a note: another VPN client can take over or drop the traffic;
-- the category of the VPN adapter's network ("Public" or "Private") and whether the firewall is on in its profile. Only a VPN adapter is offered the Private category: a physical network filed as Public may be shared with strangers;
+- the category of the VPN adapter's network ("Public" or "Private") and whether the firewall is on in its profile. A profile set to "Blocks all incoming connections" in Windows Security ignores every allow rule, which is a problem. Only a VPN adapter is offered the Private category: a physical network filed as Public may be shared with strangers;
 - third-party firewalls, which are only named, since their rules are not visible to Windows;
 - the Windows Firewall rules for the game (rules for `deadspace3.exe`, or rules that open the game's UDP port to any program) and for the server, taken to be the `ds3-blaze-cli.exe` that runs the check. A host who serves from the window needs the rule for `ds3-blaze.exe` instead, which the window's own check looks for. Only the host's PC needs the server's rule; a guest can leave a warning about it. A `ds3-blaze: allow …` rule that admits any remote address, or leaves out one of the networks a fix admits, is a note whose fix recreates it.
 
-A blocking firewall rule is a problem, since it takes precedence over allowing ones. A missing allowing rule is a warning only where the profile blocks inbound traffic by default.
+A blocking firewall rule is a problem, since it takes precedence over allowing ones. That holds for a rule blocking UDP to the program that runs the direct link check too, `ds3-blaze-cli.exe` here and `ds3-blaze.exe` in the window, as Windows adds one when its "Allow access" prompt for that program is cancelled. The check needs no allowing rule of its own, since it sends from the port it listens on and the firewall lets the answers in. A missing allowing rule is a warning only where the profile blocks inbound traffic by default.
 
 **Route to the other player:**
 

@@ -303,10 +303,13 @@ fn net_check(peer: Ipv4Addr, address: Option<Ipv4Addr>) -> io::Result<NetCheck> 
     println!("network check for {peer} (reading Windows settings, a few seconds)");
     let records = netcheck::read(Some(peer))?;
     let own = address.map_or(Own::AnyVpn, Own::Address);
+    // This executable runs `serve` and `p2p-check`, so its rules are the
+    // server's and the check's.
+    let exe = std::env::current_exe().ok();
     let setup = Setup {
         own,
-        // This executable runs `serve`, so its rules are the server's.
-        server: std::env::current_exe().ok(),
+        server: exe.clone(),
+        checker: exe,
     };
     println!("this PC:");
     let mut findings = netcheck::local(&records, &setup);

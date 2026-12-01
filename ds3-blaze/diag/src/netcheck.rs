@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 ///
 /// Records: `ROUTE|alias|description|local ip|prefix length|next hop|destination|ifindex`,
 /// `ADAPTER|name|description|ifindex|ipv4 list|network category`,
-/// `FIREWALL|profile|enabled|default inbound action`,
+/// `FIREWALL|profile|enabled|default inbound action|allow inbound rules`,
 /// `RULE|program|name|direction|action|enabled|profiles|protocol|local ports|remote addresses`
 /// for the rules bound to the game's or a ds3-blaze executable and for those
 /// whose local ports name the game's port, `THIRDPARTY|product`.
@@ -42,7 +42,9 @@ Get-NetAdapter | Where-Object Status -eq 'Up' | ForEach-Object {
     $category = (Get-NetConnectionProfile -InterfaceIndex $_.ifIndex).NetworkCategory
     "ADAPTER|$(Clean $_.Name)|$(Clean $_.InterfaceDescription)|$($_.ifIndex)|$(Clean $ips)|$(Clean $category)"
 }
-Get-NetFirewallProfile | ForEach-Object { "FIREWALL|$($_.Name)|$($_.Enabled)|$($_.DefaultInboundAction)" }
+# The active store holds the settings in effect, group policy included; the
+# default store reads NotConfigured for whatever is left at its default.
+Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object { "FIREWALL|$($_.Name)|$($_.Enabled)|$($_.DefaultInboundAction)|$($_.AllowInboundRules)" }
 Get-NetFirewallApplicationFilter | Where-Object { $_.Program -match '(?i)\\(deadspace3|ds3-blaze[^\\]*)\.exe$' } | ForEach-Object {
     $program = $_.Program
     $_ | Get-NetFirewallRule | ForEach-Object {
@@ -228,6 +230,9 @@ pub struct Setup {
     pub own: Own,
     /// The executable that runs the server on this PC, `None` on a guest's.
     pub server: Option<PathBuf>,
+    /// The executable that runs the direct link check on this PC, when it is
+    /// not the game.
+    pub checker: Option<PathBuf>,
 }
 
 /// Route to the other player as Windows chooses it.
@@ -280,6 +285,9 @@ pub struct FirewallProfile {
     pub enabled: bool,
     /// `true` unless the default inbound action is `Allow`.
     pub blocks_inbound: bool,
+    /// `true` when the profile ignores its inbound allow rules, as "Block all
+    /// incoming connections" in Windows Security sets it.
+    pub ignores_allow_rules: bool,
 }
 
 /// A Windows Firewall rule bound to the game's or a ds3-blaze executable.
@@ -369,6 +377,7 @@ impl Records {
                     name: field(1),
                     enabled: yes(2, "true"),
                     blocks_inbound: !yes(3, "allow"),
+                    ignores_allow_rules: yes(4, "false"),
                 }),
                 "RULE" => records.rules.push(Rule {
                     program: field(1),
@@ -520,7 +529,7 @@ pub fn local(records: &Records, setup: &Setup) -> Vec<Finding> {
         }
     }
     for profile in profiles {
-        check_firewall(records, setup.server.as_deref(), profile, &mut findings);
+        check_firewall(records, setup, profile, &mut findings);
     }
     findings
 }
@@ -535,14 +544,9 @@ fn profile_of(category: &str) -> &'static str {
     }
 }
 
-/// Adds the findings about firewall profile `profile` and the rules for the
-/// game and the server at `server` in it.
-fn check_firewall(
-    records: &Records,
-    server: Option<&Path>,
-    profile: &str,
-    findings: &mut Vec<Finding>,
-) {
+/// Adds the findings about firewall profile `profile` and the rules in it for
+/// the game and the executables `setup` names.
+fn check_firewall(records: &Records, setup: &Setup, profile: &str, findings: &mut Vec<Finding>) {
     let Some(state) = records
         .firewall
         .iter()
@@ -572,6 +576,18 @@ fn check_firewall(
             }
         ),
     ));
+    if state.ignores_allow_rules {
+        // Every rule below would read as admitting traffic the profile drops.
+        findings.push(Finding::new(
+            Severity::Problem,
+            format!(
+                "Windows Firewall blocks all incoming connections in the {profile} profile, \
+                 including those its rules allow; clear \"Blocks all incoming connections\" \
+                 for this network in Windows Security"
+            ),
+        ));
+        return;
+    }
     // The game rule `fix` adds opens the port for any program.
     let game = |rule: &Rule| {
         rule.program.to_lowercase().ends_with(GAME_EXE)
@@ -589,6 +605,12 @@ fn check_firewall(
         &game,
         findings,
     );
+    let server = setup.server.as_deref();
+    if let Some(checker) = setup.checker.as_deref()
+        && server != Some(checker)
+    {
+        check_blocks(records, state, checker, findings);
+    }
     if let Some(server) = server {
         let runs_server = |rule: &Rule| {
             Path::new(&rule.program)
@@ -607,6 +629,40 @@ fn check_firewall(
             &runs_server,
             findings,
         );
+    }
+}
+
+/// Adds a problem for each enabled rule that blocks inbound UDP to `checker`,
+/// the executable that runs the direct link check, in the firewall profile
+/// `state`.
+fn check_blocks(
+    records: &Records,
+    state: &FirewallProfile,
+    checker: &Path,
+    findings: &mut Vec<Finding>,
+) {
+    // The check needs no allow rule of its own: it sends from the port it
+    // listens on, so the firewall lets the other side's packets in as
+    // answers. A block rule for its executable drops them all the same.
+    let blocks = records.rules.iter().filter(|rule| {
+        !rule.allow
+            && rule.applies_inbound(&state.name)
+            && rule.covers("UDP")
+            && Path::new(&rule.program)
+                .as_os_str()
+                .eq_ignore_ascii_case(checker)
+    });
+    for block in blocks {
+        findings.push(Finding::new(
+            Severity::Problem,
+            format!(
+                "rule \"{}\" blocks inbound UDP to {} (the direct link check) in the {} profile; \
+                 block rules win over allow rules, disable or delete it",
+                block.name,
+                checker.display(),
+                state.name
+            ),
+        ));
     }
 }
 
@@ -913,8 +969,8 @@ mod tests {
         let text = "\u{FEFF}ROUTE|Radmin VPN|Famatech Radmin VPN Ethernet Adapter|26.0.0.1|8|0.0.0.0|26.0.0.0/8|7\r\n\
             ADAPTER|Radmin VPN|Famatech  VPN  Adapter|7|26.0.0.1,26.0.0.9|Public\r\n\
             ADAPTER|Ethernet|Realtek|3||\r\n\
-            FIREWALL|Public|True|NotConfigured\r\n\
-            FIREWALL|Private|False|Allow\r\n\
+            FIREWALL|Public|True|Block|False\r\n\
+            FIREWALL|Private|False|Allow|True\r\n\
             RULE|C:\\Games\\deadspace3.exe|Dead Space 3|Inbound|Allow|True|Private, Public|UDP|Any|LocalSubnet\r\n\
             THIRDPARTY|Some Firewall\r\n\
             noise from a module\r\n\
@@ -933,7 +989,9 @@ mod tests {
         assert!(records.adapters[1].ipv4.is_empty());
         assert_eq!(records.adapters[1].category, None);
         assert!(records.firewall[0].enabled && records.firewall[0].blocks_inbound);
+        assert!(records.firewall[0].ignores_allow_rules);
         assert!(!records.firewall[1].enabled && !records.firewall[1].blocks_inbound);
+        assert!(!records.firewall[1].ignores_allow_rules);
         let rule = &records.rules[0];
         assert!(rule.inbound && rule.allow && rule.enabled);
         assert_eq!(rule.profiles, "Private, Public");
@@ -1081,9 +1139,11 @@ mod tests {
     }
 
     fn setup(own: Own) -> Setup {
+        let window = PathBuf::from(r"C:\Games\ds3-blaze\ds3-blaze.exe");
         Setup {
             own,
-            server: Some(PathBuf::from(r"C:\Games\ds3-blaze\ds3-blaze.exe")),
+            server: Some(window.clone()),
+            checker: Some(window),
         }
     }
 
@@ -1092,7 +1152,31 @@ mod tests {
             name: "Public".into(),
             enabled: true,
             blocks_inbound,
+            ignores_allow_rules: false,
         }]
+    }
+
+    #[test]
+    fn a_profile_that_ignores_its_allow_rules_is_a_problem() {
+        let mut records = records(None, vec![radmin()]);
+        records.firewall = public_firewall(true);
+        records.firewall[0].ignores_allow_rules = true;
+        let mut game = rule("Any", "UDP", true);
+        game.local_ports = GAME_PORT.to_string();
+        records.rules = vec![game];
+        let findings = local(&records, &setup(Own::Address(OWN)));
+        assert!(
+            mentions(
+                &findings,
+                Severity::Problem,
+                "blocks all incoming connections in the Public profile"
+            ),
+            "{findings:?}"
+        );
+        assert!(
+            !findings.iter().any(|f| f.text.starts_with("rule ")),
+            "{findings:?}"
+        );
     }
 
     fn rule(program: &str, protocol: &str, allow: bool) -> Rule {
@@ -1331,6 +1415,7 @@ mod tests {
         let guest = Setup {
             own: Own::Address(OWN),
             server: None,
+            checker: None,
         };
         let findings = local(&records, &guest);
         assert!(!findings.iter().any(|f| f.text.contains("Blaze and QoS")));
@@ -1338,10 +1423,48 @@ mod tests {
     }
 
     #[test]
+    fn a_block_rule_for_the_checking_window_is_a_problem_on_a_guest() {
+        let window = PathBuf::from(r"C:\Games\ds3-blaze\ds3-blaze.exe");
+        let guest = Setup {
+            own: Own::Address(OWN),
+            server: None,
+            checker: Some(window.clone()),
+        };
+        let mut records = records(None, vec![radmin()]);
+        records.firewall = public_firewall(true);
+        // Windows adds a rule like this when its "Allow access" prompt is
+        // cancelled; the path is the one it records, in lower case.
+        let mut block = rule(&window.display().to_string().to_lowercase(), "UDP", false);
+        block.name = "ds3-blaze".into();
+        records.rules = vec![block];
+        let findings = local(&records, &guest);
+        assert!(
+            mentions(
+                &findings,
+                Severity::Problem,
+                "rule \"ds3-blaze\" blocks inbound UDP to C:\\Games\\ds3-blaze\\ds3-blaze.exe \
+                 (the direct link check)"
+            ),
+            "{findings:?}"
+        );
+
+        // Without a block rule the window needs no rule of its own.
+        records.rules.clear();
+        let findings = local(&records, &guest);
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.text.contains("direct link check")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
     fn port_rule_without_a_program_counts_as_the_games() {
         let guest = Setup {
             own: Own::Address(OWN),
             server: None,
+            checker: None,
         };
         let mut records = records(None, vec![radmin()]);
         records.firewall = public_firewall(true);
