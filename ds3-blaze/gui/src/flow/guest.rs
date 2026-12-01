@@ -611,6 +611,7 @@ mod tests {
             route: vec![finding(Severity::Ok, "the route takes the VPN")],
             adapter: Some("Radmin VPN".into()),
             other_vpn: Vec::new(),
+            vpn: true,
         }))
     }
 
@@ -818,6 +819,7 @@ mod tests {
                 route: vec![finding(Severity::Ok, "the route takes the VPN")],
                 adapter: Some("Radmin VPN".into()),
                 other_vpn: Vec::new(),
+                vpn: true,
             })),
             now,
         );
@@ -1152,6 +1154,7 @@ mod tests {
                 route: vec![finding(Severity::Ok, "the route takes the VPN")],
                 adapter: Some("Radmin VPN".into()),
                 other_vpn: Vec::new(),
+                vpn: true,
             })),
             now,
         );

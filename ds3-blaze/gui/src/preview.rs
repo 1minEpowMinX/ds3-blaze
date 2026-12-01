@@ -102,6 +102,7 @@ fn network(local: Vec<Finding>, peer: Option<Ipv4Addr>) -> Network {
             .unwrap_or_default(),
         adapter: Some("Radmin VPN".into()),
         other_vpn: Vec::new(),
+        vpn: true,
     }
 }
 

@@ -158,6 +158,8 @@ pub struct HostFlow {
     fix_error: Option<Failure>,
     link: Link,
     other_vpn: Vec<String>,
+    /// Whether the last network check found a VPN adapter holding `own`.
+    vpn: bool,
     elevation: Option<Elevation>,
     elevation_error: Option<Failure>,
     /// Whether "Start server" runs its chain of steps.
@@ -192,6 +194,7 @@ impl HostFlow {
             fix_error: None,
             link: Link::default(),
             other_vpn: Vec::new(),
+            vpn: false,
             elevation: None,
             elevation_error: None,
             starting: false,
@@ -598,6 +601,7 @@ impl HostFlow {
                 })];
                 self.local = network.local;
                 self.other_vpn = network.other_vpn;
+                self.vpn = network.vpn;
                 self.draw_link(now);
             }
         }
@@ -649,6 +653,9 @@ impl HostFlow {
                     roster: Roster {
                         own_name: self.name.clone(),
                         names: self.known.clone(),
+                        // A physical network may be shared with strangers, and
+                        // the firewall rules admit everyone on it.
+                        only_allowed: !self.vpn,
                         ..Roster::default()
                     },
                 }]
@@ -699,7 +706,15 @@ impl HostFlow {
         match result {
             Err(err) => {
                 step.status = Status::Failed;
-                step.summary = format!("The server did not start: {err}");
+                step.summary = match err.kind() {
+                    // The server listens on `own` alone.
+                    io::ErrorKind::AddrNotAvailable => format!(
+                        "The server did not start: no adapter holds {}; connect the VPN or the \
+                         network that gives this PC that address, or choose another",
+                        self.own
+                    ),
+                    _ => format!("The server did not start: {err}"),
+                };
                 Vec::new()
             }
             Ok(ports) => {
@@ -1108,6 +1123,50 @@ mod tests {
         assert_eq!(flow.steps()[SERVER].summary, DONE[SERVER]);
         assert!(flow.steps()[NETWORK].buttons.is_empty());
         assert!(!flow.busy());
+    }
+
+    /// Returns the roster the server starts with after a network check that
+    /// found `network`.
+    fn starting_roster(network: io::Result<Network>) -> Roster {
+        let mut flow = flow();
+        let now = Instant::now();
+        flow.apply(HostInput::Click(Click::StartServer), now);
+        flow.apply(HostInput::Network(network), now);
+        let start = flow.apply(
+            HostInput::Hosts(Ok(State::Redirected(Ipv4Addr::LOCALHOST))),
+            now,
+        );
+        let [HostAction::StartServer { roster, .. }] = start.as_slice() else {
+            panic!("{start:?}");
+        };
+        roster.clone()
+    }
+
+    #[test]
+    fn a_server_without_its_address_says_which_network_to_connect() {
+        let mut flow = flow();
+        flow.apply(
+            HostInput::Started(Err(io::ErrorKind::AddrNotAvailable.into())),
+            Instant::now(),
+        );
+        let server = &flow.steps()[SERVER];
+        assert_eq!(server.status, Status::Failed);
+        assert!(
+            server.summary.contains(&format!("no adapter holds {OWN}")),
+            "{}",
+            server.summary
+        );
+    }
+
+    #[test]
+    fn only_a_host_on_a_vpn_admits_every_player_from_the_start() {
+        let vpn = Network {
+            vpn: true,
+            ..Network::default()
+        };
+        assert!(!starting_roster(Ok(vpn)).only_allowed);
+        assert!(starting_roster(Ok(Network::default())).only_allowed);
+        assert!(starting_roster(Err(io::Error::other("no PowerShell"))).only_allowed);
     }
 
     #[test]

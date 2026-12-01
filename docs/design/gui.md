@@ -21,7 +21,7 @@ The players' executable is the window, so it carries the name players know, `ds3
 
 ### Server lifecycle
 
-`Server::start(config)` binds the redirector, Blaze and QoS listeners and returns a `ServerHandle`; `ServerHandle::stop` or dropping the handle stops all three. The handle gives the event stream, a state snapshot and the player book. The configuration carries every port, so a test starts a server on free ports inside its own process; the default ports are the constants in `core/src/server.rs`.
+`Server::start(config)` binds the redirector, Blaze and QoS listeners and returns a `ServerHandle`; the window binds them to the address the host chose, so the server cannot be reached through this PC's other networks, and `Config::bind` adds a loopback redirector for the host's own game, whose hosts entry names 127.0.0.1; `ServerHandle::stop` or dropping the handle stops all three. The handle gives the event stream, a state snapshot and the player book. The configuration carries every port, so a test starts a server on free ports inside its own process; the default ports are the constants in `core/src/server.rs`.
 
 ### State and events
 
@@ -31,7 +31,7 @@ The window renders from `ServerHandle::snapshot()`: the sessions with address, n
 
 ### Player book
 
-`PlayerBook` holds a `Roster` behind a `RwLock`: the names by address, the names guests sent, the allowed addresses and the "only allowed players" switch. Renaming a player or letting in a refused address takes effect for the next connection without restarting the server. `PlayerBook::admits` decides admission and `Roster::name_for` the name a player gets (see "Guest nickname").
+`PlayerBook` holds a `Roster` behind a `RwLock`: the names by address, the names guests sent, the allowed addresses and the "only allowed players" switch. Renaming a player or letting in a refused address takes effect for the next connection without restarting the server. The switch starts on unless the network check found a VPN adapter holding the host's address, because the firewall rules admit everyone on a physical network's subnet. A guest whose `reach` finds Blaze hanging up is told that the host lets it in. `PlayerBook::admits` decides admission and `Roster::name_for` the name a player gets (see "Guest nickname").
 
 ### hosts
 
