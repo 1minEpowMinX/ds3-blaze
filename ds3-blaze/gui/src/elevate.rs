@@ -125,20 +125,22 @@ pub fn wide(text: &OsStr) -> Vec<u16> {
 }
 
 /// Runs [`cli_path`] with `args` elevated and hidden, after the administrator
-/// prompt, and returns its exit code.
+/// prompt.
 ///
 /// # Errors
 ///
-/// Returns an error saying the prompt was declined when the player declines
-/// it, and the system's error when the program cannot be started.
-pub async fn run_cli(args: Vec<String>) -> io::Result<i32> {
+/// Returns an error of kind [`io::ErrorKind::PermissionDenied`] saying the
+/// prompt was declined when the player declines it, the system's error when
+/// the program cannot be started, and one holding [`Exited`] when it exits
+/// with a code other than 0.
+pub async fn run_cli(args: Vec<String>) -> io::Result<()> {
     tokio::task::spawn_blocking(move || run_blocking(&args))
         .await
         .map_err(io::Error::other)?
 }
 
 /// Runs [`cli_path`] as [`run_cli`] describes, waiting on this thread.
-fn run_blocking(args: &[String]) -> io::Result<i32> {
+fn run_blocking(args: &[String]) -> io::Result<()> {
     let verb = wide(OsStr::new("runas"));
     let file = wide(cli_path().as_os_str());
     let parameters = wide(OsStr::new(&command_line(args)));
@@ -174,7 +176,83 @@ fn run_blocking(args: &[String]) -> io::Result<i32> {
             return Err(io::Error::last_os_error());
         }
     }
-    Ok(code as i32)
+    match code {
+        0 => Ok(()),
+        code => Err(io::Error::other(Exited {
+            code,
+            command: powershell_command(&cli_path().display().to_string(), args),
+        })),
+    }
+}
+
+/// The command line's run that ended with an exit code other than 0.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exited {
+    pub code: u32,
+    /// The PowerShell command that repeats the run.
+    pub command: String,
+}
+
+impl std::fmt::Display for Exited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the command line exited with code {}", self.code)
+    }
+}
+
+impl std::error::Error for Exited {}
+
+/// Returns the PowerShell command that runs the program at `program` with
+/// `args`, through the call operator, so that it runs from any folder.
+pub fn powershell_command(program: &str, args: &[String]) -> String {
+    let mut words = vec!["&".to_string(), powershell_word(program, true)];
+    words.extend(args.iter().map(|arg| powershell_word(arg, false)));
+    words.join(" ")
+}
+
+/// Returns `word` as PowerShell reads it back as one argument: unchanged when
+/// it holds only letters, digits and `.`, `-`, `:`, `\` or `/` and `quote` is
+/// false, in single quotes otherwise.
+fn powershell_word(word: &str, quote: bool) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-:\\/".contains(c));
+    if plain && !quote {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "''"))
+    }
+}
+
+/// What a step shows of a failed elevated run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub text: String,
+    /// The PowerShell command that repeats the run, when it ran and failed.
+    pub command: Option<String>,
+}
+
+impl From<&io::Error> for Failure {
+    fn from(err: &io::Error) -> Self {
+        let exited = err
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<Exited>());
+        match exited {
+            // The elevated run is hidden and its error output goes nowhere,
+            // so the reason shows only when the player runs it by hand.
+            Some(exited) => Self {
+                text: format!(
+                    "{exited}; the command below, run in a PowerShell started as \
+                     administrator, shows why"
+                ),
+                command: Some(exited.command.clone()),
+            },
+            None => Self {
+                text: err.to_string(),
+                command: None,
+            },
+        }
+    }
 }
 
 /// A process handle, closed when dropped.
@@ -206,6 +284,48 @@ mod tests {
         assert_eq!(
             format!("{}.exe", bin["name"].as_str().expect("a name")),
             CLI_EXE
+        );
+    }
+
+    #[test]
+    fn a_failed_run_carries_the_command_that_repeats_it() {
+        let exited = Exited {
+            code: 1,
+            command: "& 'C:\\ds3-blaze-cli.exe' fix game-rule".into(),
+        };
+        let failure = Failure::from(&io::Error::other(exited.clone()));
+        assert_eq!(failure.command, Some(exited.command));
+        assert!(
+            failure
+                .text
+                .starts_with("the command line exited with code 1; "),
+            "{}",
+            failure.text
+        );
+
+        let declined = io::Error::new(io::ErrorKind::PermissionDenied, "declined");
+        assert_eq!(
+            Failure::from(&declined),
+            Failure {
+                text: "declined".into(),
+                command: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_powershell_command_runs_the_program_by_its_full_path() {
+        let args = fixes_args(&[
+            Fix::ServerRule(r"C:\Ann's Games\ds3-blaze.exe".into()),
+            Fix::PrivateProfile(std::net::Ipv4Addr::new(26, 0, 0, 2)),
+        ]);
+        assert_eq!(
+            powershell_command(r"D:\My Games\ds3-blaze-cli.exe", &args),
+            r"& 'D:\My Games\ds3-blaze-cli.exe' fix several --server-rule 'C:\Ann''s Games\ds3-blaze.exe' --network-profile 26.0.0.2"
+        );
+        assert_eq!(
+            powershell_command(r"D:\ds3\ds3-blaze-cli.exe", &hosts_args(None)),
+            r"& 'D:\ds3\ds3-blaze-cli.exe' hosts disable"
         );
     }
 

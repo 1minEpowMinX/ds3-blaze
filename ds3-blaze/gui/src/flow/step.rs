@@ -26,6 +26,22 @@ pub enum Detail {
     Text(String),
     /// A check's result, with its fix button when it has one.
     Finding(Finding),
+    /// A command to run by hand, with a button that copies it.
+    Command(String),
+}
+
+impl Detail {
+    /// Returns the lines that tell `failure`: its text, prefixed with
+    /// `lead` when one is given, then its command.
+    pub fn failure(lead: Option<&str>, failure: &crate::elevate::Failure) -> Vec<Self> {
+        let text = match lead {
+            Some(lead) => format!("{lead}{}", failure.text),
+            None => failure.text.clone(),
+        };
+        let mut lines = vec![Self::Text(text)];
+        lines.extend(failure.command.clone().map(Self::Command));
+        lines
+    }
 }
 
 /// A button the window draws.

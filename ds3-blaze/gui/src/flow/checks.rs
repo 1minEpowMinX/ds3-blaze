@@ -1,5 +1,6 @@
 //! Turning check results into what a step shows.
 
+use crate::elevate::Failure;
 use crate::flow::banner;
 use crate::flow::step::{Detail, Status, Step};
 use ds3_blaze_diag::netcheck::{Finding, Severity};
@@ -55,6 +56,19 @@ pub fn add_findings(step: &mut Step, findings: &[Finding]) {
     // than reporting a failure.
     step.status = Status::Warning;
     step.summary = banner::things_to_fix(issues);
+}
+
+/// Makes `failure`'s text the summary of `step`, a step that failed, with
+/// its command at the end of the details; without a failure, `text` is the
+/// summary.
+pub fn show_failure(step: &mut Step, failure: Option<Failure>, text: String) {
+    match failure {
+        Some(failure) => {
+            step.summary = sentence(&failure.text);
+            step.details.extend(failure.command.map(Detail::Command));
+        }
+        None => step.summary = sentence(&text),
+    }
 }
 
 /// Returns a `reach` stage as a finding: ok when it passed, a warning for a

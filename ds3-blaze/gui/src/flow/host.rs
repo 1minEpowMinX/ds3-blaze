@@ -1,6 +1,7 @@
 //! The host's steps: this PC's network, the hosts entry, the server and the
 //! direct link to the guest; and the session the server's state makes up.
 
+use crate::elevate::Failure;
 use crate::flow::banner::{self, Banner, Tone};
 use crate::flow::checks;
 use crate::flow::guest::PROMPT;
@@ -80,7 +81,7 @@ pub enum HostInput {
     Route(io::Result<Network>),
     Hosts(io::Result<State>),
     /// An elevated command line run ended, with its exit code.
-    Elevated(io::Result<i32>),
+    Elevated(io::Result<()>),
     Started(io::Result<Ports>),
     SelfReach(Vec<Report>),
     /// A Blaze connection arrived from this address.
@@ -152,11 +153,11 @@ pub struct HostFlow {
     local: Vec<Finding>,
     route: Vec<Finding>,
     /// The error of applying the last fix.
-    fix_error: Option<String>,
+    fix_error: Option<Failure>,
     link: Link,
     other_vpn: Vec<String>,
     elevation: Option<Elevation>,
-    elevation_error: Option<String>,
+    elevation_error: Option<Failure>,
     /// Whether "Start server" runs its chain of steps.
     starting: bool,
     /// Whether the hosts entry was written during this start.
@@ -625,7 +626,7 @@ impl HostFlow {
             // A failed restore leaves the game going to ds3-blaze, so what the
             // run found still holds.
             step.status = Status::Failed;
-            step.summary = checks::sentence(&error.unwrap_or(text));
+            checks::show_failure(step, error, text);
             return Vec::new();
         }
         if !self.starting {
@@ -659,24 +660,28 @@ impl HostFlow {
             _ => {
                 self.starting = false;
                 step.status = Status::Failed;
-                step.summary = checks::sentence(&self.elevation_error.take().unwrap_or(text));
+                checks::show_failure(step, self.elevation_error.take(), text);
                 Vec::new()
             }
         }
     }
 
-    fn elevated(&mut self, result: io::Result<i32>, now: Instant) -> Vec<HostAction> {
-        self.elevation_error = result.err().map(|err| err.to_string());
+    fn elevated(&mut self, result: io::Result<()>, now: Instant) -> Vec<HostAction> {
+        // A declined prompt changes nothing, while a run that failed may
+        // have applied some of several fixes.
+        let declined = matches!(&result, Err(err) if err.kind() == io::ErrorKind::PermissionDenied);
+        self.elevation_error = result.err().as_ref().map(Failure::from);
         match self.elevation.take() {
             Some(Elevation::Hosts) => vec![HostAction::ReadHosts],
-            Some(Elevation::Fix) => match self.elevation_error.take() {
-                Some(err) => {
-                    self.fix_error = Some(err);
+            Some(Elevation::Fix) => {
+                self.fix_error = self.elevation_error.take();
+                if declined {
                     self.draw_link(now);
                     Vec::new()
+                } else {
+                    self.check_network()
                 }
-                None => self.check_network(),
-            },
+            }
             Some(Elevation::Restore) => {
                 self.restoring = true;
                 vec![HostAction::ReadHosts]
@@ -780,7 +785,7 @@ impl HostFlow {
         }
         if let Some(error) = &self.fix_error {
             step.details
-                .push(Detail::Text(format!("the fix failed: {error}")));
+                .extend(Detail::failure(Some("the fix failed: "), error));
         }
         self.steps[LINK] = step;
     }
@@ -876,7 +881,7 @@ mod tests {
         flow.apply(HostInput::Click(Click::StartServer), now);
         flow.apply(HostInput::Network(Ok(Network::default())), now);
         flow.apply(HostInput::Hosts(Ok(State::EaServers)), now);
-        flow.apply(HostInput::Elevated(Ok(0)), now);
+        flow.apply(HostInput::Elevated(Ok(())), now);
         flow.apply(
             HostInput::Hosts(Ok(State::Redirected(Ipv4Addr::LOCALHOST))),
             now,
@@ -1054,7 +1059,7 @@ mod tests {
             [HostAction::WriteHosts]
         );
         assert_eq!(
-            flow.apply(HostInput::Elevated(Ok(0)), now),
+            flow.apply(HostInput::Elevated(Ok(())), now),
             [HostAction::ReadHosts]
         );
         let start = flow.apply(
@@ -1315,6 +1320,89 @@ mod tests {
         );
     }
 
+    /// Returns a flow whose network check offers the game rule, after
+    /// "Fix" was clicked on it.
+    fn fixing() -> HostFlow {
+        let mut flow = flow();
+        let now = Instant::now();
+        flow.apply(
+            HostInput::Network(Ok(Network {
+                local: vec![Finding {
+                    severity: ds3_blaze_diag::netcheck::Severity::Warning,
+                    text: "no game rule".into(),
+                    fix: Some(Fix::GameRule),
+                }],
+                ..Network::default()
+            })),
+            now,
+        );
+        flow.apply(HostInput::Click(Click::Fix(Fix::GameRule)), now);
+        flow
+    }
+
+    /// Returns whether the direct link step says the fix failed with `error`.
+    fn says_the_fix_failed(flow: &HostFlow, error: &str) -> bool {
+        flow.steps()[LINK]
+            .details
+            .contains(&Detail::Text(format!("the fix failed: {error}")))
+    }
+
+    #[test]
+    fn a_fix_that_failed_is_shown_after_checking_again() {
+        let mut flow = fixing();
+        let now = Instant::now();
+        let failed = io::Error::other("exit code 1");
+        assert_eq!(
+            flow.apply(HostInput::Elevated(Err(failed)), now),
+            [HostAction::CheckNetwork { own: OWN }]
+        );
+        flow.apply(HostInput::Network(Ok(Network::default())), now);
+        assert!(
+            says_the_fix_failed(&flow, "exit code 1"),
+            "{:?}",
+            flow.steps()[LINK]
+        );
+    }
+
+    #[test]
+    fn a_failed_hosts_write_offers_the_command_that_repeats_it() {
+        let mut flow = flow();
+        let now = Instant::now();
+        flow.apply(HostInput::Click(Click::StartServer), now);
+        flow.apply(HostInput::Network(Ok(Network::default())), now);
+        flow.apply(HostInput::Hosts(Ok(State::EaServers)), now);
+        let exited = crate::elevate::Exited {
+            code: 1,
+            command: "& 'C:\\ds3-blaze-cli.exe' hosts enable".into(),
+        };
+        flow.apply(
+            HostInput::Elevated(Err(io::Error::other(exited.clone()))),
+            now,
+        );
+        flow.apply(HostInput::Hosts(Ok(State::EaServers)), now);
+        let hosts = &flow.steps()[HOSTS];
+        assert_eq!(hosts.status, Status::Failed);
+        assert!(
+            hosts
+                .summary
+                .starts_with("The command line exited with code 1"),
+            "{hosts:?}"
+        );
+        assert_eq!(hosts.details.last(), Some(&Detail::Command(exited.command)));
+    }
+
+    #[test]
+    fn a_declined_fix_checks_nothing_again() {
+        let mut flow = fixing();
+        let now = Instant::now();
+        let declined = io::Error::new(io::ErrorKind::PermissionDenied, "declined");
+        assert!(
+            flow.apply(HostInput::Elevated(Err(declined)), now)
+                .is_empty()
+        );
+        assert!(says_the_fix_failed(&flow, "declined"));
+    }
+
     #[test]
     fn fix_all_applies_the_fixes_the_rows_offer() {
         let mut flow = flow();
@@ -1352,7 +1440,7 @@ mod tests {
         );
         assert!(!flow.serving());
         assert_eq!(
-            flow.apply(HostInput::Elevated(Ok(0)), now),
+            flow.apply(HostInput::Elevated(Ok(())), now),
             [HostAction::ReadHosts]
         );
         flow.apply(HostInput::Hosts(Ok(State::EaServers)), now);
@@ -1368,7 +1456,7 @@ mod tests {
         let now = Instant::now();
         flow.apply(HostInput::Started(Ok(Ports::default())), now);
         flow.apply(HostInput::Click(Click::RestoreHosts), now);
-        flow.apply(HostInput::Elevated(Ok(0)), now);
+        flow.apply(HostInput::Elevated(Ok(())), now);
         flow.apply(
             HostInput::Hosts(Ok(State::Redirected(Ipv4Addr::LOCALHOST))),
             now,

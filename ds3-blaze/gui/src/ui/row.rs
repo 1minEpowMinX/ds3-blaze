@@ -3,6 +3,7 @@
 
 use crate::flow::checks::sentence;
 use crate::flow::step::{Button, Click, Detail, Status, Step};
+use crate::ui::copied::{self, COPIED};
 use crate::ui::theme::{self, ACCENT, GREEN, GREY, ON_ACCENT, ORANGE, RED, STRONG, TEXT, WEAK};
 use ds3_blaze_diag::netcheck::{Finding, Severity};
 use eframe::egui::emath::GuiRounding;
@@ -428,7 +429,38 @@ fn show_detail(ui: &mut egui::Ui, detail: &Detail) -> Option<Click> {
             None
         }
         Detail::Finding(finding) => show_finding(ui, finding),
+        Detail::Command(text) => {
+            command(ui, text);
+            None
+        }
     }
+}
+
+/// Draws `text`, a command to run by hand, in a monospace font with a
+/// button that copies it.
+pub fn command(ui: &mut egui::Ui, text: &str) {
+    let id = egui::Id::unique(("copy command", text));
+    // egui hides a tooltip on a click, so the button itself says it copied.
+    let label = if copied::shown(ui, id) {
+        COPIED
+    } else {
+        "Copy"
+    };
+    egui::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            ui.add(Label::new(RichText::new(text).monospace().color(STRONG)).wrap());
+        },
+        |ui| {
+            let response = ui
+                .button(label)
+                .on_hover_text("Paste it into a PowerShell started as administrator");
+            if response.clicked() {
+                ui.ctx().copy_text(text.to_owned());
+                copied::mark(ui, id);
+            }
+        },
+    );
 }
 
 /// Draws a finding with its sign and its fix button.

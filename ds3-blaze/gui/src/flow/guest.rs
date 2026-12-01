@@ -1,6 +1,7 @@
 //! The guest's steps: from the route to the host, through the hosts entry
 //! and the host's server, to the direct link and the game.
 
+use crate::elevate::Failure;
 use crate::flow::banner::{self, Banner, Tone};
 use crate::flow::checks;
 use crate::flow::link::Link;
@@ -58,7 +59,7 @@ pub enum GuestInput {
     Network(io::Result<Network>),
     Hosts(io::Result<State>),
     /// An elevated command line run ended, with its exit code.
-    Elevated(io::Result<i32>),
+    Elevated(io::Result<()>),
     Reach(Vec<Report>),
     Progress(Progress),
     Exchange(io::Result<Outcome>),
@@ -105,14 +106,14 @@ pub struct GuestFlow {
     /// What the network check found, shown with the direct link.
     findings: Vec<Finding>,
     /// The error of applying the last fix.
-    fix_error: Option<String>,
+    fix_error: Option<Failure>,
     /// What the host's server said about the guest's name.
     nickname: Option<Result<String, String>>,
     other_vpn: Vec<String>,
     elevation: Option<Elevation>,
     /// The error of the last elevated run, shown if the state it was to
     /// change did not change.
-    elevation_error: Option<String>,
+    elevation_error: Option<Failure>,
     /// Whether the hosts entry was written during this connection.
     wrote_hosts: bool,
     /// Whether the next hosts state is read after restoring the EA servers.
@@ -425,7 +426,7 @@ impl GuestFlow {
             // A failed restore leaves the game going to ds3-blaze, so what the
             // run found still holds.
             step.status = Status::Failed;
-            step.summary = checks::sentence(&error.unwrap_or(text));
+            checks::show_failure(step, error, text);
             return Vec::new();
         }
         match state {
@@ -451,24 +452,28 @@ impl GuestFlow {
             }
             _ => {
                 step.status = Status::Failed;
-                step.summary = checks::sentence(&self.elevation_error.take().unwrap_or(text));
+                checks::show_failure(step, self.elevation_error.take(), text);
                 Vec::new()
             }
         }
     }
 
-    fn elevated(&mut self, result: io::Result<i32>, now: Instant) -> Vec<GuestAction> {
-        self.elevation_error = result.err().map(|err| err.to_string());
+    fn elevated(&mut self, result: io::Result<()>, now: Instant) -> Vec<GuestAction> {
+        // A declined prompt changes nothing, while a run that failed may
+        // have applied some of several fixes.
+        let declined = matches!(&result, Err(err) if err.kind() == io::ErrorKind::PermissionDenied);
+        self.elevation_error = result.err().as_ref().map(Failure::from);
         match self.elevation.take() {
             Some(Elevation::Hosts) => vec![GuestAction::ReadHosts],
-            Some(Elevation::Fix) => match self.elevation_error.take() {
-                Some(err) => {
-                    self.fix_error = Some(err);
+            Some(Elevation::Fix) => {
+                self.fix_error = self.elevation_error.take();
+                if declined {
                     self.draw_link(now);
                     Vec::new()
+                } else {
+                    self.check_network()
                 }
-                None => self.check_network(),
-            },
+            }
             Some(Elevation::Restore) => {
                 // Restoring ends the connection: the later steps start over.
                 self.steps[REACH] = Step::new(WAITING[REACH]);
@@ -522,7 +527,7 @@ impl GuestFlow {
         }
         if let Some(error) = &self.fix_error {
             step.details
-                .push(Detail::Text(format!("the fix failed: {error}")));
+                .extend(Detail::failure(Some("the fix failed: "), error));
         }
         self.steps[LINK] = step;
     }
@@ -688,7 +693,7 @@ mod tests {
             [GuestAction::WriteHosts(HOST)]
         );
         assert_eq!(
-            flow.apply(GuestInput::Elevated(Ok(0)), now),
+            flow.apply(GuestInput::Elevated(Ok(())), now),
             [GuestAction::ReadHosts]
         );
         assert!(
@@ -908,7 +913,7 @@ mod tests {
         let mut flow = connected(Vec::new(), working());
         assert!(flow.setup_done());
         flow.apply(GuestInput::Click(Click::RestoreHosts), now);
-        flow.apply(GuestInput::Elevated(Ok(0)), now);
+        flow.apply(GuestInput::Elevated(Ok(())), now);
         flow.apply(GuestInput::Hosts(Ok(State::EaServers)), now);
         let banner = flow.banner();
         assert_eq!(banner.text, "Join a friend");
@@ -1096,7 +1101,7 @@ mod tests {
             [GuestAction::RestoreHosts]
         );
         assert_eq!(
-            flow.apply(GuestInput::Elevated(Ok(0)), now),
+            flow.apply(GuestInput::Elevated(Ok(())), now),
             [GuestAction::ReadHosts]
         );
         assert!(
@@ -1119,7 +1124,7 @@ mod tests {
         let now = Instant::now();
         let mut flow = reaching(now);
         flow.apply(GuestInput::Click(Click::RestoreHosts), now);
-        flow.apply(GuestInput::Elevated(Ok(0)), now);
+        flow.apply(GuestInput::Elevated(Ok(())), now);
         flow.apply(GuestInput::Hosts(Ok(State::Redirected(HOST))), now);
         assert_eq!(flow.steps()[HOSTS].status, Status::Failed);
         assert_eq!(flow.steps()[NETWORK].status, Status::Ok);
@@ -1171,7 +1176,7 @@ mod tests {
             [GuestAction::ApplyFixes(vec![Fix::GameRule])]
         );
         assert_eq!(
-            flow.apply(GuestInput::Elevated(Ok(0)), now),
+            flow.apply(GuestInput::Elevated(Ok(())), now),
             [GuestAction::CheckNetwork {
                 own: OWN,
                 peer: HOST
