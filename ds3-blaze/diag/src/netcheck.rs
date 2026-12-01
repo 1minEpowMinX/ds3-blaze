@@ -479,7 +479,8 @@ pub fn local(records: &Records, setup: &Setup) -> Vec<Finding> {
         findings.push(Finding::new(
             Severity::Note,
             format!(
-                "another VPN adapter is up: {} with {}; another VPN can take over the other player's traffic",
+                "another VPN adapter is present: {} with {}; while that VPN is connected, it can \
+                 take over the other player's traffic",
                 adapter.label(),
                 adapter.addresses()
             ),
@@ -793,7 +794,7 @@ fn check_program(
 /// connected to `peer` sends from, is the player's own.
 ///
 /// When a finding is a warning or a problem, the other VPN adapters that are up
-/// are named as the likely cause.
+/// are named as a possible cause.
 pub fn route(
     records: &Records,
     peer: Ipv4Addr,
@@ -900,7 +901,8 @@ pub fn route(
             findings.push(Finding::new(
                 Severity::Warning,
                 format!(
-                    "VPN adapter {} with {} is up and is the likely cause: disconnect that VPN and check again",
+                    "VPN adapter {} with {} may be the cause if its VPN is connected: disconnect \
+                     that VPN and check again",
                     adapter.label(),
                     adapter.addresses()
                 ),
@@ -1042,7 +1044,7 @@ mod tests {
             "not through the adapter holding 10.9.9.9"
         ));
         assert!(
-            !findings.iter().any(|f| f.text.contains("likely cause")),
+            !findings.iter().any(|f| f.text.contains("may be the cause")),
             "{findings:?}"
         );
     }
@@ -1076,7 +1078,7 @@ mod tests {
         // the cause.
         let findings = route(&records, PEER, &Own::AnyVpn, None);
         assert!(
-            !findings.iter().any(|f| f.text.contains("likely cause")),
+            !findings.iter().any(|f| f.text.contains("may be the cause")),
             "{findings:?}"
         );
         assert!(mentions(&findings, Severity::Note, "\"Radmin VPN\""));
@@ -1100,7 +1102,7 @@ mod tests {
         assert!(mentions(
             &findings,
             Severity::Warning,
-            "\"ProtonVPN\" (WireGuard Tunnel) with 10.2.0.2 is up and is the likely cause"
+            "\"ProtonVPN\" (WireGuard Tunnel) with 10.2.0.2 may be the cause if its VPN is connected"
         ));
         // Any adapter that looks like a VPN passes without a chosen address.
         assert!(!mentions(
@@ -1234,7 +1236,7 @@ mod tests {
         assert!(mentions(
             &findings,
             Severity::Note,
-            "another VPN adapter is up: \"ProtonVPN\""
+            "another VPN adapter is present: \"ProtonVPN\""
         ));
     }
 

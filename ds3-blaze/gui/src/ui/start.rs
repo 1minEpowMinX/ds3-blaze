@@ -188,7 +188,8 @@ fn address(form: &mut Form, ui: &mut egui::Ui, click: &mut Option<StartClick>) -
         ui.add(
             Label::new(
                 RichText::new(format!(
-                    "{} is up too and can take over the other player's traffic",
+                    "{} is another VPN adapter: while its VPN is connected, it can take over \
+                     the other player's traffic",
                     other.name
                 ))
                 .color(ORANGE),
