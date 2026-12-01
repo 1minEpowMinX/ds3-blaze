@@ -10,17 +10,19 @@ The window runs these checks itself, in its Network, Host's server and Direct li
 
 The command reads the Windows settings through PowerShell (NetTCPIP, NetAdapter, NetSecurity and the Windows Firewall COM API), without administrator rights, and prints its findings in two parts, each line marked `[ok]`, `[note]`, `[warning]` or `[problem]`. It fails when a finding is a problem.
 
-`--address` names this PC's VPN address. Without it, any adapter whose name looks like a VPN client's counts as this PC's; with it, only the adapter holding that address does, so another VPN that takes over the other player's address is caught whatever its adapter is called.
+`--address` names this PC's VPN address. Without it, any adapter whose name looks like a VPN client's counts as this PC's; with it, only the adapter holding that address does, so another VPN that takes over the other player's address is caught whatever its adapter is called. Players on a LAN without a VPN give it, since no adapter of theirs looks like a VPN client's.
 
 **This PC:**
 
 - the adapter holding this PC's VPN address is up;
 - other VPN adapters that are up, as a note: another VPN client can take over or drop the traffic;
-- the category of the VPN adapter's network ("Public" or "Private") and whether the firewall is on in its profile. A profile set to "Blocks all incoming connections" in Windows Security ignores every allow rule, which is a problem. Only a VPN adapter is offered the Private category: a physical network classified as Public may be shared with strangers. On the host's PC such a network is a warning, since the fixed rules admit everyone on the local subnet: the host plays there only with people they trust, or plays over a VPN;
+- the category of this PC's network ("Public" or "Private") and whether the firewall is on in its profile;
 - third-party firewalls, which are only named, since their rules are not visible to Windows;
 - the Windows Firewall rules for the game (rules for `deadspace3.exe`, or rules that open the game's UDP port to any program) and for the server, taken to be the `ds3-blaze-cli.exe` that runs the check. A host who serves from the window needs the rule for `ds3-blaze.exe` instead, which the window's own check looks for. Only the host's PC needs the server's rule; a guest can leave a warning about it. A `ds3-blaze: allow …` rule that admits any remote address, or leaves out one of the networks a fix admits, is a note whose fix recreates it.
 
-A blocking firewall rule is a problem, since it takes precedence over allowing ones. That holds for a rule blocking UDP to the program that runs the direct link check too, `ds3-blaze-cli.exe` here and `ds3-blaze.exe` in the window, as Windows adds one when its "Allow access" prompt for that program is cancelled. The check needs no allowing rule of its own, since it sends from the port it listens on and the firewall lets the answers in. A missing allowing rule is a warning only where the profile blocks inbound traffic by default.
+A profile set to "Blocks all incoming connections" in Windows Security ignores every allow rule, which is a problem. Only a VPN adapter is offered the Private category, since a physical network classified as Public may be shared with strangers. On the host's PC such a network is a warning, because the fixed rules admit everyone on the local subnet; the host plays there only with people they trust, or over a VPN.
+
+A blocking firewall rule is a problem, since it takes precedence over allowing ones. So is a rule blocking UDP to the program that runs the direct link check: `ds3-blaze-cli.exe` here, `ds3-blaze.exe` in the window. Windows adds one when its "Allow access" prompt for that program is cancelled. The check needs no allowing rule of its own, since it sends from the port it listens on and the firewall lets the answers in. A missing allowing rule is a warning only where the profile blocks inbound traffic by default.
 
 **Route to the other player:**
 
@@ -41,7 +43,7 @@ A finding that a Windows setting can resolve is followed by a `fix:` line with t
 | `fix network-profile --address IP` | sets the network of the adapter holding the address to Private |
 | `fix several [--game-rule] [--server-rule PATH] [--network-profile IP]` | applies the fixes named, one after another, so a single prompt covers them; a failed fix does not stop the others |
 
-The firewall rules are named `ds3-blaze: allow …`, so they sort together in the Windows Firewall list. Both admit only Windows Firewall's `LocalSubnet`, the networks of this PC's own addresses, and the VPN networks it leaves out, listed in `VPN_NETWORKS` in [netcheck.rs](../../ds3-blaze/diag/src/netcheck.rs). Tailscale is one: its adapter holds the address under a /32 mask, so its `LocalSubnet` is this PC alone. Running a fix again replaces its rule rather than adding a second one. `Remove-NetFirewallRule -DisplayName '<name>'` removes a rule that is no longer wanted. Running `net-check` again shows whether the fix worked.
+The firewall rules are named `ds3-blaze: allow …`, so they sort together in the Windows Firewall list. Both admit only Windows Firewall's `LocalSubnet` (the networks of this PC's own addresses) and the VPN networks it leaves out, listed in `VPN_NETWORKS` in [netcheck.rs](../../ds3-blaze/diag/src/netcheck.rs). Tailscale is one: its adapter holds the address under a /32 mask, so its `LocalSubnet` is this PC alone. Running a fix again replaces its rule rather than adding a second one. `Remove-NetFirewallRule -DisplayName '<name>'` removes a rule that is no longer wanted. Running `net-check` again shows whether the fix worked.
 
 ## `p2p-check`
 
@@ -65,7 +67,7 @@ It goes through every connection the game makes before it joins, one line per st
 
 1. **hosts entry**: `gosredirector.ea.com` resolves to the host's address. When it does not, the line is followed by the `hosts enable` command that sets the entry.
 2. **redirector**: the host's redirector answers over SSLv3 and sends the game to the host's address. A server that sends it elsewhere was started with another `--advertise` address.
-3. **Blaze server**: the server the redirector names answers `preAuth`. It is not tried when the redirector stage fails.
+3. **Blaze server**: the server the redirector names answers `preAuth`. It is not tried when the redirector stage fails. A server that hangs up without answering is read as one that has not approved this PC: the host lets it in with **Let in** in the window, or with `--player` when `serve` runs with `--only-listed`.
 4. **QoS HTTP** and **QoS UDP**: the host's QoS services answer.
 5. **nickname**, only with `--name NICK`: the host's server takes the name, and the line says which name the host sees, since a name the host set wins over the one sent.
 

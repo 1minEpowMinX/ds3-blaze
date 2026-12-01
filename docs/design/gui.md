@@ -21,7 +21,7 @@ The players' executable is the window, so it carries the name players know, `ds3
 
 ### Server lifecycle
 
-`Server::start(config)` binds the redirector, Blaze and QoS listeners and returns a `ServerHandle`; the window binds them to the address the host chose, so the server cannot be reached through this PC's other networks, and `Config::bind` adds a loopback redirector for the host's own game, whose hosts entry names 127.0.0.1; `ServerHandle::stop` or dropping the handle stops all three. The handle gives the event stream, a state snapshot and the player book. The configuration carries every port, so a test starts a server on free ports inside its own process; the default ports are the constants in `core/src/server.rs`.
+`Server::start(config)` binds the redirector, Blaze and QoS listeners and returns a `ServerHandle`; `ServerHandle::stop` or dropping the handle stops all three. The window binds them to the address the host chose (`Config::bind`), so the server cannot be reached through this PC's other networks. The redirector then listens on 127.0.0.1 as well, for the host's own game, whose hosts entry names that address. The handle gives the event stream, a state snapshot and the player book. The configuration carries every port, so a test starts a server on free ports inside its own process; the default ports are the constants in `core/src/server.rs`.
 
 ### State and events
 
@@ -31,7 +31,7 @@ The window renders from `ServerHandle::snapshot()`: the sessions with address, n
 
 ### Player book
 
-`PlayerBook` holds a `Roster` behind a `RwLock`: the names by address, the names guests sent, the allowed addresses and the "only allowed players" switch. Renaming a player or letting in a refused address takes effect for the next connection without restarting the server. The switch starts on unless the network check found a VPN adapter holding the host's address, because the firewall rules admit everyone on a physical network's subnet. A guest whose `reach` finds Blaze hanging up is told that the host lets it in. `PlayerBook::admits` decides admission and `Roster::name_for` the name a player gets (see "Guest nickname").
+`PlayerBook` holds a `Roster` behind a `RwLock`: the names by address, the names guests sent, the allowed addresses and the "only allowed players" switch. Renaming a player or letting in a refused address takes effect for the next connection without restarting the server. The switch starts on unless the network check found a VPN adapter holding the host's address, because the firewall rules admit everyone on a physical network's subnet. A guest whose `reach` finds Blaze hanging up is told to have the host press Let in. `PlayerBook::admits` decides admission and `Roster::name_for` the name a player gets (see "Guest nickname").
 
 ### hosts
 
@@ -55,17 +55,17 @@ The route part compares the route with the adapter that holds the player's own V
 
 The route part sees only routing. A VPN client that drops traffic with filters while the routes stay intact (a kill switch) shows only in the exchange, so a `p2p` run that gets no answer while another VPN adapter is up names that adapter as the likely cause.
 
-`Fix` names an action the window offers as a button, carrying what the action needs. The firewall rules are named by `fix::rule_name` after one pattern, and a fix replaces a rule of its own name, so running it twice leaves one rule. The command line's `fix` command carries each one out, and the window starts that command elevated. After a fix the window runs the local part again, and the new findings show whether it worked.
+`Fix` names an action the window offers as a button, carrying what the action needs. The firewall rules are named by `fix::rule_name` after one pattern, and a fix replaces a rule of its own name, so running it twice leaves one rule. The command line's `fix` command carries each one out, and the window starts that command elevated. After a fix the window runs the local part again, and the new findings show whether it worked. A failed run counts too, since `fix several` may have applied some of its fixes before one failed.
 
 ### P2P check
 
-`p2p` is the exchange `p2p-check` runs: both sides ping each other's address on `GAME_PORT` and answer the other's pings, as the game does. Both players run the same exchange; the only request the windows add is the guest's ask for it, `qos::LINK_PATH`.
+`p2p` is the exchange `p2p-check` runs: both sides ping each other's address on `GAME_PORT` and answer the other's pings, as the game does. Both players run the same exchange; the windows add only the guest's request for it, `qos::LINK_PATH`.
 
 The two runs start at the same moment without the players arranging it, because the guest is the signal:
 
 - The guest's window asks the host's server for the check (`qos::LINK_PATH`), then starts the exchange with the host. It does so when `reach` passes and on each "Check again".
 - The host's window starts it with an address the first time a Blaze connection arrives from that address (`Event::Connection`), which is the guest's `reach` a moment earlier. Refused connections count too, so the check runs while the host decides whether to let the guest in. Later connections start nothing, since the game connects again and again while it holds the port.
-- The host's window also starts it on the guest's ask (`Event::LinkCheck`) unless a run is going on, which covers every run after the first. The server sends the event only for addresses the player book admits.
+- The host's window also starts it on the guest's request (`Event::LinkCheck`) unless a run is going on, which covers every run after the first. The server sends the event only for addresses the player book admits.
 
 Each run lasts at most `p2p::DEFAULT_SECONDS`, and the row counts it down. Neither window starts it again by itself; the guest's "Check again" runs it on both PCs, and the host's runs it on the host's alone.
 
@@ -87,9 +87,9 @@ The protocol test in `diag/tests/protocol` runs the game's client sequence (logi
 
 ### Start screen
 
-The start screen asks for the player's name and VPN address in one card and offers the two modes as large cards below it: host a game, or join a friend.
+The start screen asks for the player's name and address on the VPN or the LAN in one card and offers the two modes as large cards below it: host a game, or join a friend.
 
-The player's own VPN address is chosen here once, for both modes. The first address `vpn::choices` returns is taken and shown as one line with its adapter's name and "Change", which opens the list of VPN adapters and of the adapter holding the chosen address, with the others behind "Show all adapters". Without an adapter to choose, the line asks the player to connect the VPN and offers "Read adapters again". When another VPN adapter is up beside the chosen one, a line under the address says that another VPN can take over the other player's traffic.
+The player's own address is chosen here once, for both modes. Players on one router without a VPN play over their network adapter's address, so the window's texts say "the VPN or the LAN" wherever they name the network. The first address `vpn::choices` returns is taken and shown as one line with its adapter's name and "Change", which opens the list of VPN adapters and of the adapter holding the chosen address, with the others behind "Show all adapters". Without an adapter to choose, the line asks the player to connect the VPN or the network and offers "Read adapters again". When another VPN adapter is up beside the chosen one, a line under the address says that another VPN can take over the other player's traffic.
 
 A name the rule refuses says why under the name field, and the cards stay disabled. Each card is one button, for the keyboard and screen readers as well as the mouse. When the hosts file holds ds3-blaze entries while no server or connection is active, as after a crash, a notice offers "Restore EA servers"; otherwise the screen says nothing about the hosts file.
 
@@ -125,7 +125,7 @@ The banner is a pure function of a mode's state (`GuestFlow::banner`, `HostFlow:
 
 ### Step rows
 
-A row is a sign (waiting, running, done, needs a fix, failed), one sentence in the player's words and, when it has details, a chevron. A waiting row says what the step will do; a done row says what is now true. Clicking a row opens its panel: the technical lines (the hosts entry, the listeners, the `reach` stages, the exchange counters), the findings with one button per fix, and the step's buttons such as "Check again". Rows stay as the player left them, apart from the setup list opening by itself. The direct link's row takes the findings of the network check before its own check only when one of them needs a fix, so a row that has not run shows no results.
+A row is a sign (waiting, running, done, needs a fix, failed), one sentence in the player's words and, when it has details, a chevron. A waiting row says what the step will do; a done row says what is now true. Clicking a row opens its panel: the technical lines (the hosts entry, the listeners, the `reach` stages, the exchange counters), the findings with one button per fix, and the step's buttons such as "Check again". Rows stay as the player left them, apart from the setup list opening by itself. The direct link's row takes the findings of the network check before its own check only when one of them is an issue, so a row that has not run shows no results. An issue is a warning, a problem or a note that offers a fix (`checks::add_findings`), so the setup list, which folds over a waiting row without issues, never hides a fix.
 
 The host's steps are Network, Game, Server and Direct link, the last named after the guest once known. The guest's steps are Network, Game, Host's server, Direct link and Start Dead Space 3. Their sentences are `WAITING` and `DONE` in `gui/src/flow/host.rs` and `guest.rs`.
 
@@ -162,6 +162,8 @@ The two numbers of `GAME_CHECKPOINT` are the game's internal ones and match no c
 ### Elevation
 
 Writing the hosts file and applying fixes need administrator rights. The window itself runs without them, so the server never runs elevated. The window starts `ds3-blaze-cli.exe` next to itself through `ShellExecuteExW` with the verb `runas` (one UAC prompt per action), waits for it, and then checks the outcome by reading the state again: the hosts state needs no rights, and the network findings come from the local check.
+
+A run that exits with a code other than 0 has failed, and the step that started it says so. The elevated run is hidden and its error output goes nowhere, so the step shows the PowerShell command that repeats the run, with the command line's full path and a button that copies it (`elevate::Failure`). Run by hand in a PowerShell started as administrator, the command prints the reason. A declined prompt changes nothing and checks nothing again.
 
 A button that starts such a run carries a shield before its label and the hover text "Windows asks for permission". The flow that builds the button marks it (`Button::elevated`), and `row::action`, the one function that draws a `Button`, draws the shield. The main button sets the shield on a dark disc, since the glyph's own blue is lost on the accent. A disabled button gives the reason on hover (`Button::disabled_by`).
 

@@ -1,6 +1,6 @@
 # Dead Space 3 co-op without EA servers
 
-`ds3-blaze` is a local Blaze server for Dead Space 3 co-op on PC. It stands in for the EA servers that bring players together: the redirector, login, game rooms, matchmaking and QoS. Game traffic flows directly between the players over Radmin VPN (or any other VPN that puts them on one subnet), so the ISP's NAT no longer gets in the way.
+`ds3-blaze` is a local Blaze server for Dead Space 3 co-op on PC. It stands in for the EA servers that bring players together: the redirector, login, game rooms, matchmaking and QoS. Game traffic flows directly between the players over Radmin VPN (or any other VPN that puts them on one subnet) or over a local network they share, so the ISP's NAT no longer gets in the way.
 
 Each player needs their own copy of Dead Space 3, bought on Steam or in the EA App. The game is still launched through the EA App, which checks that copy; the server replaces Blaze only and does not check ownership itself. Copies that bypass the EA App are not supported.
 
@@ -22,8 +22,8 @@ Protocol analysis, traffic captures and the work plan: [docs/](docs/README.md).
 
 Both players extract the [release archive](#release-archive) into an empty folder of its own, outside the game folder: the window keeps its settings and logs there. Back up your saves before the first session.
 
-1. Both join the same VPN network and keep the game closed.
-2. Both open `ds3-blaze.exe`, type the name to play under and check the VPN address it picked.
+1. Both join the same VPN network, or the same local network, and keep the game closed.
+2. Both open `ds3-blaze.exe`, type the name to play under and check the address it picked.
 3. The host chooses **Host a game**, the guest **Join a friend** with the host's address. The banner at the top of the window says what to do next and offers a button for it; Windows asks for permission before the window changes the hosts file or a network setting.
 4. When the guest's banner says **Ready**, both start the game and go online in co-op. A public game lets the guest in through Quick Match; a private one takes invites only, so the host invites the guest through the EA App.
 
