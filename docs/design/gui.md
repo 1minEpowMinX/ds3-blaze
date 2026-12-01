@@ -123,7 +123,11 @@ Colour carries one meaning each. The accent fills the banner's button, the one t
 
 The banner is a pure function of a mode's state (`GuestFlow::banner`, `HostFlow::banner`): it reads the steps, whether the server runs and whether a step is busy, and stores nothing, so it never disagrees with the rows. Its rules are checked in order and the first that matches wins, which puts a cause before its effect: a firewall fix waits until the host's server answers.
 
-"Fix it" applies every fix the findings offer in one elevated run of `fix several`, so the player sees one administrator prompt. The banner's button is the only place "Connect", "Start server" and "Fix it" appear; the rows do not repeat it.
+"Fix it" applies every fix the findings offer in one elevated run of `fix several`, so the player sees one administrator prompt. It runs the local part first and applies only the fixes the fresh findings still offer, with no prompt when none remain, since the rules may have changed after the findings were read (`checks::Purpose::Fix`). A finding's own fix button does the same for its fix.
+
+Windows asks whether to let a program through the firewall when the program opens a port: the host's server as it starts, either window's exchange as it binds `GAME_PORT`. The answer adds an allow or a block rule after the local part read the rules. So when the window regains the focus after a port opened, or while a fix is offered, it reads the local part again (`HostFlow::refresh`, `GuestFlow::refresh`), no sooner than `REFRESH_INTERVAL` in `app.rs` after the last such check. That check only redraws the findings; the guest's steps after the network do not follow it, since the game may hold its port by then.
+
+The banner's button is the only place "Connect", "Start server" and "Fix it" appear; the rows do not repeat it.
 
 ### Step rows
 

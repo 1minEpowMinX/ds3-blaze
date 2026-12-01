@@ -3,8 +3,36 @@
 use crate::elevate::Failure;
 use crate::flow::banner;
 use crate::flow::step::{Detail, Status, Step};
-use ds3_blaze_diag::netcheck::{Finding, Severity};
+use ds3_blaze_diag::netcheck::{Finding, Fix, Severity};
 use ds3_blaze_diag::reach::{Report, Stage};
+
+/// What a network check runs for, which decides what follows its result.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Purpose {
+    /// A step of starting or connecting, or the check after a fix: the steps
+    /// go on.
+    #[default]
+    Steps,
+    /// "Fix it" or a finding's fix button: the fixes still offered afterwards
+    /// run, `None` standing for every fix.
+    Fix(Option<Fix>),
+    /// The window regained focus: the findings are read again and nothing
+    /// follows.
+    Refresh,
+}
+
+/// Returns the fixes a [`Purpose::Fix`] for `requested` runs when the steps
+/// offer `offered`: all of them for `None`, otherwise `requested` while it is
+/// still offered.
+pub fn fixes_to_apply(requested: Option<Fix>, offered: Vec<Fix>) -> Vec<Fix> {
+    match requested {
+        None => offered,
+        Some(fix) => offered
+            .into_iter()
+            .filter(|offered| *offered == fix)
+            .collect(),
+    }
+}
 
 /// Returns `findings` as details.
 pub fn details(findings: &[Finding]) -> Vec<Detail> {

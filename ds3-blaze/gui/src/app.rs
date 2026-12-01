@@ -30,6 +30,9 @@ const TICK: Duration = Duration::from_secs(1);
 /// Colour of errors the window shows.
 const ERROR: egui::Color32 = theme::RED;
 
+/// Shortest time between two network checks the window's focus starts.
+const REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+
 /// Number of threads that run the server and the window's background work.
 // The server serves a handful of players, so a thread per core would idle.
 const WORKERS: usize = 2;
@@ -115,6 +118,13 @@ pub struct App {
     /// The command that repeats that restore, when it ran and failed.
     message_command: Option<String>,
     closing: Closing,
+    /// Whether the window had the focus at the last frame.
+    focused: bool,
+    /// Whether the window regained the focus since the mode last read its
+    /// network findings again.
+    wants_refresh: bool,
+    /// When the focus last started a network check.
+    refreshed: Option<Instant>,
 }
 
 impl App {
@@ -146,6 +156,9 @@ impl App {
             message: None,
             message_command: None,
             closing: Closing::default(),
+            focused: true,
+            wants_refresh: false,
+            refreshed: None,
         };
         #[cfg(debug_assertions)]
         let app = app.preview();
@@ -401,6 +414,51 @@ impl App {
         self.message_command = restored.command;
         if self.closing.restore_ended(restored.done) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Has the mode read its network findings again once the window regains
+    /// the focus, as soon as the mode allows and no sooner than
+    /// [`REFRESH_INTERVAL`] after the last such check.
+    fn refresh_on_focus(&mut self, ctx: &egui::Context) {
+        // Windows's firewall prompt and the administrator prompt both take the
+        // focus, and an answer to the former changes the rules the findings
+        // were read from.
+        let focused = ctx.input(|input| input.viewport().focused).unwrap_or(true);
+        if focused && !self.focused {
+            self.wants_refresh = true;
+        }
+        self.focused = focused;
+        if !self.wants_refresh {
+            return;
+        }
+        if let Some(at) = self.refreshed {
+            let remaining = REFRESH_INTERVAL.saturating_sub(at.elapsed());
+            if !remaining.is_zero() {
+                ctx.request_repaint_after(remaining);
+                return;
+            }
+        }
+        match &mut self.screen {
+            Screen::Host { flow, .. } => {
+                if let Some(actions) = flow.refresh() {
+                    self.wants_refresh = false;
+                    if !actions.is_empty() {
+                        self.refreshed = Some(Instant::now());
+                        self.run_host(ctx, actions);
+                    }
+                }
+            }
+            Screen::Guest { flow, .. } => {
+                if let Some(actions) = flow.refresh() {
+                    self.wants_refresh = false;
+                    if !actions.is_empty() {
+                        self.refreshed = Some(Instant::now());
+                        self.run_guest(ctx, actions);
+                    }
+                }
+            }
+            Screen::Start(_) => self.wants_refresh = false,
         }
     }
 
@@ -711,6 +769,7 @@ impl eframe::App for App {
             }
             Screen::Start(_) => {}
         }
+        self.refresh_on_focus(&ctx);
         self.hold_close(&ctx);
         let mut start_click = None;
         let mut mode = ModeInput::default();

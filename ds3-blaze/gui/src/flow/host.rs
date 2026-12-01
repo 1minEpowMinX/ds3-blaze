@@ -3,7 +3,7 @@
 
 use crate::elevate::Failure;
 use crate::flow::banner::{self, Banner, Tone};
-use crate::flow::checks;
+use crate::flow::checks::{self, Purpose};
 use crate::flow::guest::PROMPT;
 use crate::flow::link::Link;
 use crate::flow::network::Network;
@@ -160,6 +160,12 @@ pub struct HostFlow {
     other_vpn: Vec<String>,
     /// Whether the last network check found a VPN adapter holding `own`.
     vpn: bool,
+    /// What the network check under way runs for.
+    purpose: Purpose,
+    /// Whether the server or the exchange opened a port since the last
+    /// network check; Windows may then have asked to let the window through
+    /// the firewall.
+    opened_port: bool,
     elevation: Option<Elevation>,
     elevation_error: Option<Failure>,
     /// Whether "Start server" runs its chain of steps.
@@ -195,6 +201,8 @@ impl HostFlow {
             link: Link::default(),
             other_vpn: Vec::new(),
             vpn: false,
+            purpose: Purpose::Steps,
+            opened_port: false,
             elevation: None,
             elevation_error: None,
             starting: false,
@@ -226,7 +234,29 @@ impl HostFlow {
         self.route.clear();
         self.fix_error = None;
         self.link = Link::default();
+        self.purpose = Purpose::Steps;
+        self.opened_port = false;
         self.draw_link(now);
+    }
+
+    /// Returns the network check that reads this PC's findings again, `None`
+    /// while a step runs or a check is under way.
+    ///
+    /// The list is empty before the first check, and unless a port opened
+    /// since the last check or a fix is offered.
+    pub fn refresh(&mut self) -> Option<Vec<HostAction>> {
+        if self.busy() || self.purpose != Purpose::Steps {
+            return None;
+        }
+        let checked = self.steps[NETWORK].status != Status::Waiting;
+        // Windows asks to let a program through the firewall when it opens a
+        // port, and the answer changes the rules after the last check read
+        // them.
+        if !checked || !(self.opened_port || !step::fixes(&self.steps).is_empty()) {
+            return Some(Vec::new());
+        }
+        self.purpose = Purpose::Refresh;
+        Some(vec![HostAction::CheckNetwork { own: self.own }])
     }
 
     /// Returns this PC's VPN address.
@@ -528,8 +558,8 @@ impl HostFlow {
                 Some(guest) => self.start_exchange(guest, now),
                 None => Vec::new(),
             },
-            Click::Fix(fix) => self.apply_fixes(vec![fix]),
-            Click::FixAll => self.apply_fixes(step::fixes(&self.steps)),
+            Click::Fix(fix) => self.verify_fixes(Some(fix)),
+            Click::FixAll => self.verify_fixes(None),
             Click::RestoreHosts => {
                 self.elevation = Some(Elevation::Restore);
                 self.ports = None;
@@ -586,8 +616,11 @@ impl HostFlow {
     }
 
     fn network(&mut self, network: io::Result<Network>, now: Instant) -> Vec<HostAction> {
+        let purpose = std::mem::take(&mut self.purpose);
         let step = &mut self.steps[NETWORK];
         match network {
+            // A refresh that fails leaves what the last check found.
+            Err(_) if purpose == Purpose::Refresh => return Vec::new(),
             Err(err) => {
                 step.status = Status::Warning;
                 step.summary = format!("The network check failed to run: {err}");
@@ -605,16 +638,25 @@ impl HostFlow {
                 self.local = network.local;
                 self.other_vpn = network.other_vpn;
                 self.vpn = network.vpn;
+                self.opened_port = false;
                 self.draw_link(now);
             }
         }
-        if !self.starting {
-            return Vec::new();
+        match purpose {
+            Purpose::Refresh => Vec::new(),
+            // A check that failed leaves the findings it was to verify, and
+            // the fixes they offer run as asked.
+            Purpose::Fix(fix) => {
+                self.apply_fixes(checks::fixes_to_apply(fix, step::fixes(&self.steps)))
+            }
+            Purpose::Steps if !self.starting => Vec::new(),
+            Purpose::Steps => {
+                let hosts = &mut self.steps[HOSTS];
+                hosts.status = Status::Running;
+                hosts.summary = "Reading the hosts file".into();
+                vec![HostAction::ReadHosts]
+            }
         }
-        let hosts = &mut self.steps[HOSTS];
-        hosts.status = Status::Running;
-        hosts.summary = "Reading the hosts file".into();
-        vec![HostAction::ReadHosts]
     }
 
     fn hosts(&mut self, state: io::Result<State>, now: Instant) -> Vec<HostAction> {
@@ -722,6 +764,7 @@ impl HostFlow {
             }
             Ok(ports) => {
                 self.ports = Some(ports);
+                self.opened_port = true;
                 step.status = Status::Running;
                 step.summary = "Checking the server".into();
                 step.details = vec![Detail::Text(format!(
@@ -795,7 +838,23 @@ impl HostFlow {
         vec![HostAction::ApplyFixes(fixes)]
     }
 
+    /// Returns the network check that runs before `fix`, or before every fix
+    /// the steps offer for `None`; an empty list while the steps offer none.
+    fn verify_fixes(&mut self, fix: Option<Fix>) -> Vec<HostAction> {
+        if step::fixes(&self.steps).is_empty() {
+            return Vec::new();
+        }
+        // The rules may have changed since the findings were read, Windows's
+        // own prompt among others, so the fixes follow a fresh check. A
+        // refresh under way is that check.
+        let under_way = self.purpose == Purpose::Refresh;
+        self.purpose = Purpose::Fix(fix);
+        let check = self.check_network();
+        if under_way { Vec::new() } else { check }
+    }
+
     fn start_exchange(&mut self, guest: Ipv4Addr, now: Instant) -> Vec<HostAction> {
+        self.opened_port = true;
         self.guest = Some(guest);
         self.link.start();
         self.draw_link(now);
@@ -1464,23 +1523,26 @@ mod tests {
         );
     }
 
+    /// Returns a network check result that offers the game rule.
+    fn without_game_rule() -> HostInput {
+        HostInput::Network(Ok(Network {
+            local: vec![Finding {
+                severity: ds3_blaze_diag::netcheck::Severity::Warning,
+                text: "no game rule".into(),
+                fix: Some(Fix::GameRule),
+            }],
+            ..Network::default()
+        }))
+    }
+
     /// Returns a flow whose network check offers the game rule, after
-    /// "Fix" was clicked on it.
+    /// "Fix" was clicked on it and a fresh check offered it again.
     fn fixing() -> HostFlow {
         let mut flow = flow();
         let now = Instant::now();
-        flow.apply(
-            HostInput::Network(Ok(Network {
-                local: vec![Finding {
-                    severity: ds3_blaze_diag::netcheck::Severity::Warning,
-                    text: "no game rule".into(),
-                    fix: Some(Fix::GameRule),
-                }],
-                ..Network::default()
-            })),
-            now,
-        );
+        flow.apply(without_game_rule(), now);
         flow.apply(HostInput::Click(Click::Fix(Fix::GameRule)), now);
+        flow.apply(without_game_rule(), now);
         flow
     }
 
@@ -1548,29 +1610,64 @@ mod tests {
     }
 
     #[test]
-    fn fix_all_applies_the_fixes_the_rows_offer() {
+    fn fix_all_applies_the_fixes_a_fresh_check_offers() {
         let mut flow = flow();
         let now = Instant::now();
         assert!(flow.apply(HostInput::Click(Click::FixAll), now).is_empty());
+        flow.apply(without_game_rule(), now);
+        for click in [Click::Fix(Fix::GameRule), Click::FixAll] {
+            assert_eq!(
+                flow.apply(HostInput::Click(click), now),
+                [HostAction::CheckNetwork { own: OWN }]
+            );
+            assert_eq!(
+                flow.apply(without_game_rule(), now),
+                [HostAction::ApplyFixes(vec![Fix::GameRule])]
+            );
+            flow.apply(HostInput::Elevated(Ok(())), now);
+            flow.apply(without_game_rule(), now);
+        }
+    }
+
+    #[test]
+    fn a_rule_windows_added_after_the_check_is_not_offered_again() {
+        let mut flow = flow();
+        let now = Instant::now();
+        assert_eq!(
+            flow.refresh(),
+            Some(Vec::new()),
+            "nothing to read before Start"
+        );
+        flow.apply(HostInput::Click(Click::StartServer), now);
+        flow.apply(without_game_rule(), now);
         flow.apply(
-            HostInput::Network(Ok(Network {
-                local: vec![Finding {
-                    severity: ds3_blaze_diag::netcheck::Severity::Problem,
-                    text: "no game rule".into(),
-                    fix: Some(Fix::GameRule),
-                }],
-                ..Network::default()
-            })),
+            HostInput::Hosts(Ok(State::Redirected(Ipv4Addr::LOCALHOST))),
             now,
         );
+        flow.apply(HostInput::Started(Ok(Ports::default())), now);
+        assert_eq!(flow.refresh(), None, "the server is being checked");
+        flow.apply(HostInput::SelfReach(Vec::new()), now);
         assert_eq!(
-            flow.apply(HostInput::Click(Click::Fix(Fix::GameRule)), now),
-            [HostAction::ApplyFixes(vec![Fix::GameRule])]
+            flow.banner().action.map(|action| action.label),
+            Some("Fix it")
         );
+
+        // The player let the window through when Windows asked, and the
+        // window has the focus again.
         assert_eq!(
-            flow.apply(HostInput::Click(Click::FixAll), now),
-            [HostAction::ApplyFixes(vec![Fix::GameRule])]
+            flow.refresh(),
+            Some(vec![HostAction::CheckNetwork { own: OWN }])
         );
+        assert!(
+            flow.apply(HostInput::Network(Ok(Network::default())), now)
+                .is_empty()
+        );
+        assert!(step::fixes(flow.steps()).is_empty());
+        assert_ne!(
+            flow.banner().action.map(|action| action.label),
+            Some("Fix it")
+        );
+        assert_eq!(flow.refresh(), Some(Vec::new()), "nothing changed since");
     }
 
     #[test]
