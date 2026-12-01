@@ -10,7 +10,7 @@ The window runs these checks itself, in its Network, Host's server and Direct li
 
 The command reads the Windows settings through PowerShell (NetTCPIP, NetAdapter, NetSecurity and the Windows Firewall COM API), without administrator rights, and prints its findings in two parts, each line marked `[ok]`, `[note]`, `[warning]` or `[problem]`. It fails when a finding is a problem.
 
-`--address` names this PC's VPN address. Without it, any adapter whose name looks like a VPN client's counts as this PC's; with it, only the adapter holding that address does, so another VPN that takes over the other player's address is caught whatever its adapter is called.
+`--address` names this PC's VPN address. Without it, any adapter whose name looks like a VPN client's counts as this PC's; with it, only the adapter holding that address does, so another VPN that takes over the other player's address is caught whatever its adapter is called. Players on a LAN without a VPN give it, since no adapter of theirs looks like a VPN client's.
 
 **This PC:**
 
@@ -65,7 +65,7 @@ It goes through every connection the game makes before it joins, one line per st
 
 1. **hosts entry**: `gosredirector.ea.com` resolves to the host's address. When it does not, the line is followed by the `hosts enable` command that sets the entry.
 2. **redirector**: the host's redirector answers over SSLv3 and sends the game to the host's address. A server that sends it elsewhere was started with another `--advertise` address.
-3. **Blaze server**: the server the redirector names answers `preAuth`. It is not tried when the redirector stage fails.
+3. **Blaze server**: the server the redirector names answers `preAuth`. It is not tried when the redirector stage fails. A server that hangs up without answering is read as one that has not approved this PC: the host lets it in with **Let in** in the window, or with `--player` when `serve` runs with `--only-listed`.
 4. **QoS HTTP** and **QoS UDP**: the host's QoS services answer.
 5. **nickname**, only with `--name NICK`: the host's server takes the name, and the line says which name the host sees, since a name the host set wins over the one sent.
 
