@@ -517,16 +517,26 @@ pub fn local(records: &Records, setup: &Setup) -> Vec<Finding> {
                     (Some(address), "Public") if adapter.is_vpn() => Finding::new(
                         Severity::Note,
                         format!(
-                            "Windows files the network of {} as Public, where the firewall blocks \
+                            "Windows classifies the network of {} as Public, where the firewall blocks \
                              the most inbound traffic; Private suits a network of friends",
                             adapter.label()
                         ),
                     )
                     .with_fix(Fix::PrivateProfile(address)),
+                    // The server's firewall rules admit the local subnet, so
+                    // everyone on that network reaches it.
+                    (_, "Public") if setup.server.is_some() => Finding::new(
+                        Severity::Warning,
+                        format!(
+                            "Windows classifies the network of {} as Public, so anyone on it can reach the \
+                             server; make sure you trust everyone on this network or play over a VPN",
+                            adapter.label()
+                        ),
+                    ),
                     _ => Finding::new(
                         Severity::Ok,
                         format!(
-                            "Windows files the network of {} as {category}, firewall profile {profile}",
+                            "Windows classifies the network of {} as {category}, firewall profile {profile}",
                             adapter.label()
                         ),
                     ),
@@ -1256,7 +1266,27 @@ mod tests {
     }
 
     #[test]
-    fn public_physical_network_keeps_its_profile() {
+    fn a_guest_on_a_public_physical_network_keeps_its_profile() {
+        let mut wifi = wifi();
+        wifi.category = Some("Public".into());
+        let address = wifi.ipv4[0];
+        let records = records(None, vec![wifi]);
+        let guest = Setup {
+            own: Own::Address(address),
+            server: None,
+            checker: None,
+        };
+        let findings = local(&records, &guest);
+        let public = findings
+            .iter()
+            .find(|f| f.text.contains("as Public"))
+            .expect("a Public finding");
+        assert_eq!(public.severity, Severity::Ok, "{public:?}");
+        assert_eq!(public.fix, None);
+    }
+
+    #[test]
+    fn a_host_on_a_public_physical_network_is_warned_of_strangers() {
         let mut wifi = wifi();
         wifi.category = Some("Public".into());
         let address = wifi.ipv4[0];
@@ -1266,8 +1296,20 @@ mod tests {
             .iter()
             .find(|f| f.text.contains("as Public"))
             .expect("a Public finding");
-        assert_eq!(public.severity, Severity::Ok, "{public:?}");
+        assert_eq!(public.severity, Severity::Warning, "{public:?}");
+        assert!(public.text.contains("play over a VPN"), "{public:?}");
         assert_eq!(public.fix, None);
+    }
+
+    #[test]
+    fn a_host_on_a_private_physical_network_is_not_warned() {
+        let wifi = wifi();
+        let address = wifi.ipv4[0];
+        let findings = local(&records(None, vec![wifi]), &setup(Own::Address(address)));
+        assert!(
+            mentions(&findings, Severity::Ok, "as Private"),
+            "{findings:?}"
+        );
     }
 
     #[test]

@@ -253,9 +253,10 @@ impl App {
                     self.spawn(async move {
                         send(
                             Server::start(Config {
-                                // The host's game connects through 127.0.0.1,
-                                // the guest's through the VPN address.
-                                bind: Ipv4Addr::UNSPECIFIED,
+                                // Strangers on this PC's other networks find
+                                // nothing; the host's own redirector lookup
+                                // still reaches loopback (see `Config::bind`).
+                                bind: advertise,
                                 advertise,
                                 ports: Ports::default(),
                                 players: roster,

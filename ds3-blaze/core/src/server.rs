@@ -55,7 +55,8 @@ impl Default for Ports {
 
 /// Settings of a server started with [`Server::start`].
 pub struct Config {
-    /// Address every listener binds to.
+    /// Address every listener binds to; the redirector also listens on
+    /// 127.0.0.1 when it is neither that nor 0.0.0.0.
     pub bind: Ipv4Addr,
     /// Address handed to clients as this machine's (redirect, telemetry, QoS).
     pub advertise: Ipv4Addr,
@@ -77,11 +78,17 @@ impl Server {
     /// running server, or the error of the first listener that cannot be bound.
     pub async fn start(config: Config) -> std::io::Result<ServerHandle> {
         let redirector = TcpListener::bind((config.bind, config.ports.redirector)).await?;
+        let port = redirector.local_addr()?.port();
+        let mut redirectors = vec![redirector];
+        // The hosts entry of this machine's own game names 127.0.0.1.
+        if !config.bind.is_unspecified() && config.bind != Ipv4Addr::LOCALHOST {
+            redirectors.push(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?);
+        }
         let blaze = TcpListener::bind((config.bind, config.ports.blaze)).await?;
         let qos_http = TcpListener::bind((config.bind, config.ports.qos.http)).await?;
         let qos_udp = UdpSocket::bind((config.bind, config.ports.qos.udp)).await?;
         let ports = Ports {
-            redirector: redirector.local_addr()?.port(),
+            redirector: port,
             blaze: blaze.local_addr()?.port(),
             qos: qos::Ports {
                 http: qos_http.local_addr()?.port(),
@@ -109,9 +116,14 @@ impl Server {
         let advertise = config.advertise;
         let players = blaze_config.players.clone();
         let task = tokio::spawn(async move {
+            let redirectors = futures::future::try_join_all(
+                redirectors
+                    .into_iter()
+                    .map(|listener| redirector::serve(listener, instance, token.clone())),
+            );
             let services = async {
                 tokio::try_join!(
-                    redirector::serve(redirector, instance, token.clone()),
+                    redirectors,
                     blaze::serve(blaze, blaze_config, token.clone()),
                     qos::serve(qos_http, qos_udp, advertise, players, token.clone()),
                 )
@@ -234,6 +246,32 @@ mod tests {
         TcpStream::connect((Ipv4Addr::LOCALHOST, ports.blaze))
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_server_bound_to_one_address_takes_the_redirector_lookup_on_loopback() {
+        // Every 127.x.y.z address is loopback, so this one stands for the VPN's.
+        let own = Ipv4Addr::new(127, 0, 0, 2);
+        let server = Server::start(Config {
+            bind: own,
+            advertise: own,
+            ..config(Ports::ANY)
+        })
+        .await
+        .unwrap();
+        let ports = server.ports();
+        for address in [own, Ipv4Addr::LOCALHOST] {
+            TcpStream::connect((address, ports.redirector))
+                .await
+                .unwrap_or_else(|err| panic!("redirector on {address}: {err}"));
+        }
+        TcpStream::connect((own, ports.blaze)).await.unwrap();
+        assert!(
+            TcpStream::connect((Ipv4Addr::LOCALHOST, ports.blaze))
+                .await
+                .is_err(),
+            "Blaze listens on loopback too"
+        );
     }
 
     #[tokio::test]

@@ -18,6 +18,8 @@ pub struct Network {
     pub adapter: Option<String>,
     /// Names of the VPN adapters that are up besides this PC's own.
     pub other_vpn: Vec<String>,
+    /// Whether a VPN adapter holds this PC's address.
+    pub vpn: bool,
 }
 
 /// Reads this PC's settings and checks them for the adapter holding `own`,
@@ -36,8 +38,9 @@ pub fn check(
     let holder = records
         .adapters
         .iter()
-        .find(|adapter| adapter.ipv4.contains(&own))
-        .map(|adapter| adapter.name.clone());
+        .find(|adapter| adapter.ipv4.contains(&own));
+    let vpn = holder.is_some_and(|adapter| adapter.is_vpn());
+    let holder = holder.map(|adapter| adapter.name.clone());
     let own = Own::Address(own);
     let setup = Setup {
         own,
@@ -58,5 +61,6 @@ pub fn check(
             .into_iter()
             .map(|adapter| adapter.name.clone())
             .collect(),
+        vpn,
     })
 }

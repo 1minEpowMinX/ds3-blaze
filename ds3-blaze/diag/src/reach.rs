@@ -251,7 +251,21 @@ async fn pre_auth(target: SocketAddr) -> io::Result<String> {
         &mut framed,
         Frame::request(1, util::COMPONENT, util::PRE_AUTH, PreAuthRequest),
     )
-    .await?;
+    .await
+    .map_err(|err| match err.kind() {
+        // Blaze closes a connection from an address it does not admit right
+        // after accepting it; Windows reports that as a reset.
+        ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => {
+            io::Error::new(
+                err.kind(),
+                format!(
+                    "the server hung up without answering ({err}), as it does to a PC the host \
+                     has not approved: the host presses Let in beside this PC's address"
+                ),
+            )
+        }
+        _ => err,
+    })?;
     let instance: String = TdfDeserializer::new(&reply.contents)
         .tag(b"INST")
         .map_err(|_| io::Error::other("the preAuth reply has no INST"))?;
@@ -398,6 +412,20 @@ mod tests {
     use super::*;
 
     const HOST: Ipv4Addr = Ipv4Addr::new(26, 0, 0, 1);
+
+    #[tokio::test]
+    async fn a_blaze_server_that_hangs_up_is_read_as_a_refusal() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let target = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            // Accepts and drops, as Blaze does with an address it does not admit..
+            let _ = listener.accept().await;
+        });
+        let err = pre_auth(target).await.unwrap_err();
+        assert!(err.to_string().contains("Let in"), "{err}");
+    }
 
     #[test]
     fn a_link_request_reads_the_host_answer() {
