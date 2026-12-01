@@ -19,10 +19,11 @@ The command reads the Windows settings through PowerShell (NetTCPIP, NetAdapter,
 - the category of this PC's network ("Public" or "Private") and whether the firewall is on in its profile;
 - third-party firewalls, which are only named, since their rules are not visible to Windows;
 - the Windows Firewall rules for the game (rules for `deadspace3.exe`, or rules that open the game's UDP port to any program) and for the server, taken to be the `ds3-blaze-cli.exe` that runs the check. A host who serves from the window needs the rule for `ds3-blaze.exe` instead, which the window's own check looks for. Only the host's PC needs the server's rule; a guest can leave a warning about it. A `ds3-blaze: allow …` rule that admits any remote address, or leaves out one of the networks a fix admits, is a note whose fix recreates it.
+- the rules Windows added when it asked to let a ds3-blaze program through, which admit any address, and ds3-blaze's rules under an older name, as notes whose fix replaces them; the rules of ds3-blaze copies in other folders, as a note that the next program rule removes them.
 
 A profile set to "Blocks all incoming connections" in Windows Security ignores every allow rule, which is a problem. Only a VPN adapter is offered the Private category, since a physical network classified as Public may be shared with strangers. On the host's PC such a network is a warning, because the fixed rules admit everyone on the local subnet; the host plays there only with people they trust, or over a VPN.
 
-A blocking firewall rule is a problem, since it takes precedence over allowing ones. So is a rule blocking UDP to the program that runs the direct link check: `ds3-blaze-cli.exe` here, `ds3-blaze.exe` in the window. Windows adds one when its "Allow access" prompt for that program is cancelled. The check needs no allowing rule of its own, since it sends from the port it listens on and the firewall lets the answers in. A missing allowing rule is a warning only where the profile blocks inbound traffic by default.
+A blocking firewall rule is a problem, since it takes precedence over allowing ones. So is a rule blocking UDP to the program that runs the direct link check: `ds3-blaze-cli.exe` here, `ds3-blaze.exe` in the window. Windows adds one when its "Allow access" prompt for that program is cancelled, and such a rule carries the program rule as its fix. The check needs no allowing rule of its own, since it sends from the port it listens on and the firewall lets the answers in. A missing allowing rule is a warning only where the profile blocks inbound traffic by default.
 
 **Route to the other player:**
 
@@ -39,11 +40,14 @@ A finding that a Windows setting can resolve is followed by a `fix:` line with t
 | Command | Change |
 |---|---|
 | `fix game-rule` | allows inbound UDP on the game's port from the networks below, for any program, since ds3-blaze does not know where the game is installed |
-| `fix server-rule [--program PATH]` | allows inbound traffic from the networks below to the program that runs the server, the running `ds3-blaze-cli.exe` by default |
+| `fix program-rule [--program PATH]` | makes this copy's rule the only one of ds3-blaze's for the program: removes the rules Windows's prompt added for any ds3-blaze program and ds3-blaze's rules for other folders, then allows inbound traffic from the networks below to the program, the running `ds3-blaze-cli.exe` by default |
 | `fix network-profile --address IP` | sets the network of the adapter holding the address to Private |
-| `fix several [--game-rule] [--server-rule PATH] [--network-profile IP]` | applies the fixes named, one after another, so a single prompt covers them; a failed fix does not stop the others |
+| `fix several [--game-rule] [--program-rule PATH] [--network-profile IP]` | applies the fixes named, one after another, so a single prompt covers them; a failed fix does not stop the others |
+| `prepare [--hosts IP] [--program-rule PATH]` | the program rule, then the hosts entry `hosts enable` writes, in one run; the window runs it at Start and Connect |
 
 The firewall rules are named `ds3-blaze: allow …`, so they sort together in the Windows Firewall list. Both admit only Windows Firewall's `LocalSubnet` (the networks of this PC's own addresses) and the VPN networks it leaves out, listed in `VPN_NETWORKS` in [netcheck.rs](../../ds3-blaze/diag/src/netcheck.rs). Tailscale is one: its adapter holds the address under a /32 mask, so its `LocalSubnet` is this PC alone. Running a fix again replaces its rule rather than adding a second one. `Remove-NetFirewallRule -DisplayName '<name>'` removes a rule that is no longer wanted. Running `net-check` again shows whether the fix worked.
+
+Deleting a copy's folder leaves its rule until another copy starts; `Remove-NetFirewallRule -DisplayName 'ds3-blaze: allow ds3-blaze.exe'` removes it at once.
 
 ## `p2p-check`
 
