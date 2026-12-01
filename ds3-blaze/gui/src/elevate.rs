@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{
@@ -79,6 +79,20 @@ pub fn hosts_args(address: Option<Ipv4Addr>) -> Vec<String> {
         ],
         None => vec!["hosts".into(), "disable".into()],
     }
+}
+
+/// Returns the command line's arguments for preparing this PC for a start:
+/// the program rule for `program` and the hosts entry pointing the game at
+/// `hosts`, each when given.
+pub fn prepare_args(hosts: Option<Ipv4Addr>, program: Option<&Path>) -> Vec<String> {
+    let mut args = vec!["prepare".to_string()];
+    if let Some(address) = hosts {
+        args.extend(["--hosts".into(), address.to_string()]);
+    }
+    if let Some(program) = program {
+        args.extend(["--program-rule".into(), program.display().to_string()]);
+    }
+    args
 }
 
 /// Returns `args` joined into one command line that `CommandLineToArgvW`
@@ -353,6 +367,26 @@ mod tests {
                 "--network-profile",
                 "26.0.0.2"
             ]
+        );
+    }
+
+    #[test]
+    fn prepare_names_the_parts_it_is_given() {
+        let program = Path::new(r"C:\My Games\ds3-blaze.exe");
+        assert_eq!(
+            prepare_args(Some(Ipv4Addr::LOCALHOST), Some(program)),
+            [
+                "prepare",
+                "--hosts",
+                "127.0.0.1",
+                "--program-rule",
+                r"C:\My Games\ds3-blaze.exe"
+            ]
+        );
+        assert_eq!(prepare_args(None, Some(program))[1], "--program-rule");
+        assert_eq!(
+            prepare_args(Some(Ipv4Addr::LOCALHOST), None),
+            ["prepare", "--hosts", "127.0.0.1"]
         );
     }
 

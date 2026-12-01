@@ -3,6 +3,7 @@
 
 use ds3_blaze_diag::netcheck::{Finding, Fix};
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 
 /// Why a button is disabled while a step runs or a prompt is awaited.
 pub const BUSY: &str = "Wait until the current step ends";
@@ -159,4 +160,31 @@ pub fn fixes(steps: &[Step]) -> Vec<Fix> {
         }
     }
     fixes
+}
+
+/// Returns the program whose rule the steps offer to set, from the first
+/// [`Fix::ProgramRule`] among [`fixes`].
+pub fn program_rule(steps: &[Step]) -> Option<PathBuf> {
+    fixes(steps).into_iter().find_map(|fix| match fix {
+        Fix::ProgramRule(program) => Some(program),
+        Fix::GameRule | Fix::PrivateProfile(_) => None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ds3_blaze_diag::netcheck::Severity;
+
+    #[test]
+    fn the_program_rule_comes_from_the_fixes() {
+        let mut step = Step::new("Direct link");
+        step.details = vec![Detail::Finding(Finding {
+            severity: Severity::Note,
+            text: "no rule names the window".into(),
+            fix: Some(Fix::ProgramRule(r"C:\ds3-blaze.exe".into())),
+        })];
+        assert_eq!(program_rule(&[step]), Some(r"C:\ds3-blaze.exe".into()));
+        assert_eq!(program_rule(&[Step::new("Network")]), None);
+    }
 }
