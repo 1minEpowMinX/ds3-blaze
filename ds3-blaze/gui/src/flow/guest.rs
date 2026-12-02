@@ -1,12 +1,13 @@
 //! The guest's steps: from the route to the host, through the hosts entry
 //! and the host's server, to the direct link and the game.
 
-use crate::elevate::Failure;
 use crate::flow::banner::{self, Banner, Tone};
 use crate::flow::checks::{self, Purpose};
 use crate::flow::link::Link;
 use crate::flow::network::Network;
-use crate::flow::step::{self, BUSY, Button, Click, Detail, NOTHING_TO_UNDO, PROMPT, Status, Step};
+use crate::flow::step::{
+    self, BUSY, Button, Click, Detail, Failure, NOTHING_TO_UNDO, PROMPT, Status, Step,
+};
 use ds3_blaze_core::hosts::{self, State};
 use ds3_blaze_diag::netcheck::{Finding, Fix, Severity};
 use ds3_blaze_diag::p2p::{Outcome, Progress};

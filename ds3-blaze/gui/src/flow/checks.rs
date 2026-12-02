@@ -1,8 +1,7 @@
 //! Turning check results into what a step shows.
 
-use crate::elevate::Failure;
 use crate::flow::banner;
-use crate::flow::step::{Detail, Status, Step, sentence};
+use crate::flow::step::{Detail, Failure, Status, Step, sentence};
 use ds3_blaze_diag::netcheck::{Finding, Fix, Severity};
 use ds3_blaze_diag::reach::{Report, Stage};
 

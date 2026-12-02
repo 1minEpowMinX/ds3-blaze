@@ -3,11 +3,11 @@
 //! The window itself runs without administrator rights, so the server it
 //! starts never runs elevated either.
 
+use crate::win32::wide;
 use ds3_blaze_diag::netcheck::Fix;
 use std::ffi::OsStr;
 use std::io;
 use std::net::Ipv4Addr;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
@@ -134,11 +134,6 @@ fn quote(arg: &str) -> String {
     quoted
 }
 
-/// Returns `text` as a NUL-terminated UTF-16 string.
-pub fn wide(text: &OsStr) -> Vec<u16> {
-    text.encode_wide().chain([0]).collect()
-}
-
 /// Runs [`cli_path`] with `args` elevated and hidden, after the administrator
 /// prompt.
 ///
@@ -239,37 +234,6 @@ fn powershell_word(word: &str, quote: bool) -> String {
     }
 }
 
-/// What a step shows of a failed elevated run.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Failure {
-    pub text: String,
-    /// The PowerShell command that repeats the run, when it ran and failed.
-    pub command: Option<String>,
-}
-
-impl From<&io::Error> for Failure {
-    fn from(err: &io::Error) -> Self {
-        let exited = err
-            .get_ref()
-            .and_then(|inner| inner.downcast_ref::<Exited>());
-        match exited {
-            // The elevated run is hidden and its error output goes nowhere,
-            // so the reason shows only when the player runs it by hand.
-            Some(exited) => Self {
-                text: format!(
-                    "{exited}; the command below, run in a PowerShell started as \
-                     administrator, shows why"
-                ),
-                command: Some(exited.command.clone()),
-            },
-            None => Self {
-                text: err.to_string(),
-                command: None,
-            },
-        }
-    }
-}
-
 /// A process handle, closed when dropped.
 struct Process(HANDLE);
 
@@ -299,32 +263,6 @@ mod tests {
         assert_eq!(
             format!("{}.exe", bin["name"].as_str().expect("a name")),
             CLI_EXE
-        );
-    }
-
-    #[test]
-    fn a_failed_run_carries_the_command_that_repeats_it() {
-        let exited = Exited {
-            code: 1,
-            command: "& 'C:\\ds3-blaze-cli.exe' fix game-rule".into(),
-        };
-        let failure = Failure::from(&io::Error::other(exited.clone()));
-        assert_eq!(failure.command, Some(exited.command));
-        assert!(
-            failure
-                .text
-                .starts_with("the command line exited with code 1; "),
-            "{}",
-            failure.text
-        );
-
-        let declined = io::Error::new(io::ErrorKind::PermissionDenied, "declined");
-        assert_eq!(
-            Failure::from(&declined),
-            Failure {
-                text: "declined".into(),
-                command: None
-            }
         );
     }
 

@@ -1,13 +1,14 @@
 //! The host's steps: this PC's network, the hosts entry, the server and the
 //! direct link to the guest; and the session the server's state makes up.
 
-use crate::elevate::Failure;
 use crate::flow::banner::{self, Banner, Tone};
 use crate::flow::checks::{self, Purpose};
 use crate::flow::link::Link;
 use crate::flow::network::Network;
 use crate::flow::session::{self, PlayerRow, SessionView};
-use crate::flow::step::{self, BUSY, Button, Click, Detail, NOTHING_TO_UNDO, PROMPT, Status, Step};
+use crate::flow::step::{
+    self, BUSY, Button, Click, Detail, Failure, NOTHING_TO_UNDO, PROMPT, Status, Step,
+};
 use crate::levels::Levels;
 use ds3_blaze_core::hosts::{self, State};
 use ds3_blaze_core::players::{Roster, check_nickname};

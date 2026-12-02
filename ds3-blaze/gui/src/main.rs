@@ -16,6 +16,7 @@ mod run;
 mod scenario;
 mod settings;
 mod ui;
+mod win32;
 
 use eframe::egui;
 

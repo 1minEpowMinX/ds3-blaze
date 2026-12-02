@@ -2,8 +2,7 @@
 //! ds3-blaze: the close waits until the player says whether to restore the
 //! EA servers first, and until that restore ends.
 
-use crate::elevate::Failure;
-use crate::flow::step;
+use crate::flow::step::{self, Failure};
 use ds3_blaze_core::hosts::State;
 use std::io;
 

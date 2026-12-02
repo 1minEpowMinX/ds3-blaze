@@ -1,7 +1,7 @@
 //! The game's list of levels and their restore points, read from an archive of
 //! its install folder.
 
-use crate::elevate::wide;
+use crate::win32::wide;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;

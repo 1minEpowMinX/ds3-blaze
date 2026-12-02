@@ -1,7 +1,9 @@
 //! A step of a mode as the window shows it: the data a row reads, and the
 //! clicks it can give back.
 
+use crate::elevate::Exited;
 use ds3_blaze_diag::netcheck::{Finding, Fix};
+use std::io;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
@@ -33,6 +35,37 @@ pub enum Status {
     Failed,
 }
 
+/// What a step shows of a failed elevated run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub text: String,
+    /// The PowerShell command that repeats the run, when it ran and failed.
+    pub command: Option<String>,
+}
+
+impl From<&io::Error> for Failure {
+    fn from(err: &io::Error) -> Self {
+        let exited = err
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<Exited>());
+        match exited {
+            // The elevated run is hidden and its error output goes nowhere,
+            // so the reason shows only when the player runs it by hand.
+            Some(exited) => Self {
+                text: format!(
+                    "{exited}; the command below, run in a PowerShell started as \
+                     administrator, shows why"
+                ),
+                command: Some(exited.command.clone()),
+            },
+            None => Self {
+                text: err.to_string(),
+                command: None,
+            },
+        }
+    }
+}
+
 /// One line of a step's details.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Detail {
@@ -46,7 +79,7 @@ pub enum Detail {
 impl Detail {
     /// Returns the lines that tell `failure`: its text, prefixed with
     /// `lead` when one is given, then its command.
-    pub fn failure(lead: Option<&str>, failure: &crate::elevate::Failure) -> Vec<Self> {
+    pub fn failure(lead: Option<&str>, failure: &Failure) -> Vec<Self> {
         let text = match lead {
             Some(lead) => format!("{lead}{}", failure.text),
             None => failure.text.clone(),
@@ -187,6 +220,32 @@ pub fn program_rule(steps: &[Step]) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use ds3_blaze_diag::netcheck::Severity;
+
+    #[test]
+    fn a_failed_run_carries_the_command_that_repeats_it() {
+        let exited = Exited {
+            code: 1,
+            command: "& 'C:\\ds3-blaze-cli.exe' fix game-rule".into(),
+        };
+        let failure = Failure::from(&io::Error::other(exited.clone()));
+        assert_eq!(failure.command, Some(exited.command));
+        assert!(
+            failure
+                .text
+                .starts_with("the command line exited with code 1; "),
+            "{}",
+            failure.text
+        );
+
+        let declined = io::Error::new(io::ErrorKind::PermissionDenied, "declined");
+        assert_eq!(
+            Failure::from(&declined),
+            Failure {
+                text: "declined".into(),
+                command: None
+            }
+        );
+    }
 
     #[test]
     fn a_sentence_starts_with_a_capital() {
