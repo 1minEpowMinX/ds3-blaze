@@ -6,7 +6,7 @@ use crate::flow::closing::{self, Answer, Closing, Effect};
 use crate::flow::guest::{self, GuestAction, GuestFlow, GuestInput};
 use crate::flow::host::{HostAction, HostFlow, HostInput};
 use crate::flow::start::{self, Form, StartClick};
-use crate::flow::step::{Button, Click};
+use crate::flow::step::{Button, Click, PROMPT};
 use crate::levels::Levels;
 use crate::run;
 use crate::settings::{self, Mode, Settings};
@@ -791,7 +791,7 @@ impl eframe::App for App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(guest::PROMPT);
+                        ui.label(PROMPT);
                     });
                 }
                 for error in [&self.message, &self.save_error].into_iter().flatten() {

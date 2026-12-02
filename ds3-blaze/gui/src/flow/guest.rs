@@ -6,7 +6,7 @@ use crate::flow::banner::{self, Banner, Tone};
 use crate::flow::checks::{self, Purpose};
 use crate::flow::link::Link;
 use crate::flow::network::Network;
-use crate::flow::step::{self, BUSY, Button, Click, Detail, NOTHING_TO_UNDO, Status, Step};
+use crate::flow::step::{self, BUSY, Button, Click, Detail, NOTHING_TO_UNDO, PROMPT, Status, Step};
 use ds3_blaze_core::hosts::{self, State};
 use ds3_blaze_diag::netcheck::{Finding, Fix, Severity};
 use ds3_blaze_diag::p2p::{Outcome, Progress};
@@ -42,9 +42,6 @@ const DONE: [&str; 5] = [
     "The direct link works",
     "Start Dead Space 3 and choose online co-op",
 ];
-
-/// What a step says while the administrator prompt is awaited.
-pub const PROMPT: &str = "Waiting for Windows to ask for permission";
 
 /// What the open link step says beside "Check again".
 const LINK_NOTE: &str = "The host's window runs the same check at the same time";
@@ -282,7 +279,7 @@ impl GuestFlow {
                 failure
             };
             return Banner::new(Tone::Warning, "The direct link failed")
-                .detail(checks::sentence(detail))
+                .detail(step::sentence(detail))
                 .action(Button::new("Check again", Click::CheckAgain));
         }
         if self.link.works() {
@@ -447,7 +444,7 @@ impl GuestFlow {
                 {
                     route_problem = true;
                     step.status = Status::Failed;
-                    step.summary = checks::sentence(&problem.text);
+                    step.summary = step::sentence(&problem.text);
                 } else {
                     step.status = Status::Ok;
                     step.summary = DONE[NETWORK].into();
@@ -589,7 +586,7 @@ impl GuestFlow {
         step.details = checks::details(&findings);
         if let Some(failed) = checks::first_failure(reports) {
             step.status = Status::Failed;
-            step.summary = checks::sentence(&checks::report_finding(failed).text);
+            step.summary = step::sentence(&checks::report_finding(failed).text);
             return Vec::new();
         }
         let nickname = reports
@@ -601,7 +598,7 @@ impl GuestFlow {
             _ => Status::Ok,
         };
         step.summary = match nickname.map(|report| &report.result) {
-            Some(Ok(text) | Err(text)) if !text.is_empty() => checks::sentence(text),
+            Some(Ok(text) | Err(text)) if !text.is_empty() => step::sentence(text),
             _ => DONE[REACH].into(),
         };
         self.start_exchange(now)
@@ -874,7 +871,7 @@ mod tests {
         assert_eq!(flow.steps()[HOSTS].status, Status::Failed);
         assert_eq!(
             flow.steps()[HOSTS].summary,
-            checks::sentence(&State::EaServers.to_string())
+            step::sentence(&State::EaServers.to_string())
         );
     }
 
@@ -1152,7 +1149,7 @@ mod tests {
         let banner = connected(Vec::new(), Outcome::default()).banner();
         assert_eq!(banner.tone, Tone::Warning);
         assert_eq!(banner.text, "The direct link failed");
-        assert_eq!(banner.detail, Some(checks::sentence(SILENT_HINT)));
+        assert_eq!(banner.detail, Some(step::sentence(SILENT_HINT)));
         let action = banner.action.expect("an action");
         assert_eq!(
             (action.label, action.click),

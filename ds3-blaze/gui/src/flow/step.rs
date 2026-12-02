@@ -11,6 +11,18 @@ pub const BUSY: &str = "Wait until the current step ends";
 /// Why the button that ends a mode's changes is disabled before any change.
 pub const NOTHING_TO_UNDO: &str = "Nothing to undo yet";
 
+/// What a step says while the administrator prompt is awaited.
+pub const PROMPT: &str = "Waiting for Windows to ask for permission";
+
+/// Returns `text` as a sentence: its first letter in upper case.
+pub fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
 /// Where a step stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -175,6 +187,15 @@ pub fn program_rule(steps: &[Step]) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use ds3_blaze_diag::netcheck::Severity;
+
+    #[test]
+    fn a_sentence_starts_with_a_capital() {
+        assert_eq!(
+            sentence("the host sees you as Carver"),
+            "The host sees you as Carver"
+        );
+        assert_eq!(sentence(""), "");
+    }
 
     #[test]
     fn the_program_rule_comes_from_the_fixes() {
