@@ -5,7 +5,8 @@ use crate::flow::guest::{GuestAction, GuestInput};
 use crate::flow::host::{HostAction, HostInput};
 use crate::flow::network::Network;
 use ds3_blaze_core::hosts;
-use ds3_blaze_core::server::Ports;
+use ds3_blaze_core::players::Roster;
+use ds3_blaze_core::server::{Config, Ports, Server, ServerHandle};
 use ds3_blaze_diag::netcheck::{self, Own, Setup};
 use ds3_blaze_diag::p2p::{self, Outcome, Progress, Timing};
 use ds3_blaze_diag::reach;
@@ -64,6 +65,33 @@ fn check_network(
     })
 }
 
+/// Points the game back at the EA servers through the command line, elevated.
+///
+/// # Errors
+///
+/// Returns the error [`elevate::run_cli`] gives.
+pub async fn restore_hosts() -> io::Result<()> {
+    elevate::run_cli(elevate::hosts_args(None)).await
+}
+
+/// Starts the server for the players in `roster`, listening on and
+/// advertising `advertise`.
+///
+/// # Errors
+///
+/// Returns the error of the first listener that cannot be bound.
+pub async fn start_server(advertise: Ipv4Addr, roster: Roster) -> io::Result<ServerHandle> {
+    Server::start(Config {
+        // Strangers on this PC's other networks find nothing; the host's own
+        // redirector lookup still reaches loopback (see `Config::bind`).
+        bind: advertise,
+        advertise,
+        ports: Ports::default(),
+        players: roster,
+    })
+    .await
+}
+
 /// Runs the exchange with `peer` on the game's port, handing each progress
 /// report to `progress`, and returns its outcome.
 ///
@@ -101,9 +129,7 @@ pub async fn guest(action: GuestAction, send: impl Fn(GuestInput) + Send + Sync)
         GuestAction::Prepare { hosts, program } => GuestInput::Elevated(
             elevate::run_cli(elevate::prepare_args(hosts, program.as_deref())).await,
         ),
-        GuestAction::RestoreHosts => {
-            GuestInput::Elevated(elevate::run_cli(elevate::hosts_args(None)).await)
-        }
+        GuestAction::RestoreHosts => GuestInput::Elevated(restore_hosts().await),
         GuestAction::ApplyFixes(fixes) => {
             GuestInput::Elevated(elevate::run_cli(elevate::fixes_args(&fixes)).await)
         }

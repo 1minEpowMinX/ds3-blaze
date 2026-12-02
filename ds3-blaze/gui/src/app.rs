@@ -1,7 +1,6 @@
 //! The window's state and its drawing: the start screen, then the chosen
 //! mode's steps, with the background work they start.
 
-use crate::elevate;
 use crate::flow::closing::{self, Answer, Closing, Effect};
 use crate::flow::guest::{self, GuestAction, GuestFlow, GuestInput};
 use crate::flow::host::{HostAction, HostFlow, HostInput};
@@ -14,7 +13,7 @@ use crate::ui::{self as view, banner, row, session, theme};
 use ds3_blaze_core::event::Event;
 use ds3_blaze_core::hosts;
 use ds3_blaze_core::log;
-use ds3_blaze_core::server::{Config, Ports, Server, ServerHandle};
+use ds3_blaze_core::server::ServerHandle;
 use ds3_blaze_core::vpn::{self, Adapter};
 use eframe::egui::{self, Margin, RichText, vec2};
 use std::future::Future;
@@ -246,7 +245,7 @@ impl App {
         self.message = None;
         self.message_command = None;
         let send = self.sink(ctx, Done::Restored);
-        self.spawn(async move { send(elevate::run_cli(elevate::hosts_args(None)).await) });
+        self.spawn(async move { send(run::restore_hosts().await) });
     }
 
     /// Carries out the guest's `actions`.
@@ -264,20 +263,7 @@ impl App {
             match action {
                 HostAction::StartServer { advertise, roster } => {
                     let send = self.sink(ctx, Done::ServerStarted);
-                    self.spawn(async move {
-                        send(
-                            Server::start(Config {
-                                // Strangers on this PC's other networks find
-                                // nothing; the host's own redirector lookup
-                                // still reaches loopback (see `Config::bind`).
-                                bind: advertise,
-                                advertise,
-                                ports: Ports::default(),
-                                players: roster,
-                            })
-                            .await,
-                        )
-                    });
+                    self.spawn(async move { send(run::start_server(advertise, roster).await) });
                 }
                 HostAction::Rename(ip, name) => {
                     if let Some(server) = &self.server {
@@ -304,11 +290,9 @@ impl App {
                         server.stop();
                     }
                     let send = self.sink(ctx, Done::Host);
-                    self.spawn(async move {
-                        send(HostInput::Elevated(
-                            elevate::run_cli(elevate::hosts_args(None)).await,
-                        ))
-                    });
+                    self.spawn(
+                        async move { send(HostInput::Elevated(run::restore_hosts().await)) },
+                    );
                 }
                 action => {
                     let send = self.sink(ctx, Done::Host);
