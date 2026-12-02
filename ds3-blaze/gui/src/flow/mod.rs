@@ -6,6 +6,7 @@
 pub mod banner;
 pub mod checks;
 pub mod closing;
+pub mod elevation;
 pub mod guest;
 pub mod host;
 pub mod link;
@@ -17,10 +18,11 @@ pub mod step;
 #[cfg(test)]
 mod tests {
     /// Every flow module's source, by file name.
-    const SOURCES: [(&str, &str); 10] = [
+    const SOURCES: [(&str, &str); 11] = [
         ("banner.rs", include_str!("banner.rs")),
         ("checks.rs", include_str!("checks.rs")),
         ("closing.rs", include_str!("closing.rs")),
+        ("elevation.rs", include_str!("elevation.rs")),
         ("guest.rs", include_str!("guest.rs")),
         ("host.rs", include_str!("host.rs")),
         ("link.rs", include_str!("link.rs")),
