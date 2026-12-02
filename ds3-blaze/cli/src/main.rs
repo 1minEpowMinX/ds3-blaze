@@ -30,7 +30,7 @@ use tokio::sync::mpsc;
 /// Display name used when `--name` is not given.
 const DEFAULT_NAME: &str = "DS3Player";
 
-/// Local Blaze server for Dead Space 3 co-op over VPN.
+/// Local Blaze server for Dead Space 3 co-op over a VPN or a LAN.
 #[derive(Parser)]
 #[command(name = env!("CARGO_BIN_NAME"), version, arg_required_else_help = true)]
 struct Cli {
