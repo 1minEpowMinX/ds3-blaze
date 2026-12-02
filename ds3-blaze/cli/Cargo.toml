@@ -27,6 +27,11 @@ tdf = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
 
 [build-dependencies]
 winresource.workspace = true

@@ -4,11 +4,11 @@
 //!
 //! The commands and their options are declared in [`Command`].
 
+mod elevation;
 #[cfg(feature = "research")]
 mod proxy;
 
 use clap::{Args, Parser, Subcommand};
-use ds3_blaze_core::elevation;
 use ds3_blaze_core::event::{self, Event};
 use ds3_blaze_core::hosts::{self, Action, State};
 use ds3_blaze_core::log;
