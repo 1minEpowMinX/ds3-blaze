@@ -1,34 +1,15 @@
 //! Changes to the Windows network settings that resolve a finding of the
 //! network check; each needs administrator rights.
 
-use crate::netcheck::{self, Fix, OWN_PREFIX, Rule, admitted_remote, same_folder, same_path};
+use crate::netcheck::{self, Fix, Rule, admitted_remote, same_folder, same_path};
 use crate::p2p::GAME_PORT;
 use crate::powershell::{self, ACCESS_DENIED};
 use std::io;
 use std::path::Path;
 
-/// Returns the display name of the firewall rule `fix` adds, or `None` when it
-/// adds none.
-///
-/// Every name reads `ds3-blaze: allow <what the rule opens>`, so the rules sort
-/// together in the firewall's list: the game's port and its purpose for the
-/// game rule, the program's file name for the program rule.
-pub fn rule_name(fix: &Fix) -> Option<String> {
-    let opens = match fix {
-        Fix::GameRule => format!("UDP {GAME_PORT} (game P2P)"),
-        Fix::ProgramRule(program) => program
-            .file_name()
-            .unwrap_or(program.as_os_str())
-            .to_string_lossy()
-            .into_owned(),
-        Fix::PrivateProfile(_) => return None,
-    };
-    Some(format!("{OWN_PREFIX}allow {opens}"))
-}
-
 /// Returns the internal names of the rules among `rules` that the program
 /// rule for `program` removes: every owned rule Windows's prompt added, and
-/// every owned rule [`rule_name`] names for `program` itself or for a program
+/// every owned rule [`Fix::rule_name`] names for `program` itself or for a program
 /// in another folder.
 pub fn program_rule_plan(rules: &[Rule], program: &Path) -> Vec<String> {
     rules
@@ -51,7 +32,7 @@ pub fn program_rule_plan(rules: &[Rule], program: &Path) -> Vec<String> {
 /// stops at the first error. A rule is added after removing any rule of the
 /// same name, so running the script twice leaves one rule.
 pub fn script(fix: &Fix, rules: &[Rule]) -> String {
-    let name = rule_name(fix).unwrap_or_default();
+    let name = fix.rule_name().unwrap_or_default();
     let change = match fix {
         // The game's own path differs between installs, so the rule opens the
         // port rather than naming the executable.
@@ -143,19 +124,6 @@ mod tests {
     }
 
     #[test]
-    fn rule_names_share_one_pattern() {
-        assert_eq!(
-            rule_name(&Fix::GameRule),
-            Some(format!("ds3-blaze: allow UDP {GAME_PORT} (game P2P)"))
-        );
-        assert_eq!(
-            rule_name(&Fix::ProgramRule(PathBuf::from(r"C:\Games\ds3-blaze.exe"))),
-            Some("ds3-blaze: allow ds3-blaze.exe".into())
-        );
-        assert_eq!(rule_name(&Fix::PrivateProfile(Ipv4Addr::LOCALHOST)), None);
-    }
-
-    #[test]
     fn program_rule_plan_keeps_one_copy_and_the_players_rules() {
         let program = Path::new(r"D:\Games\ds3-blaze-0.3.0\ds3-blaze.exe");
         let rules = [
@@ -238,7 +206,7 @@ mod tests {
     #[test]
     fn game_rule_opens_the_game_port() {
         let script = script(&Fix::GameRule, &[]);
-        let name = rule_name(&Fix::GameRule).expect("a rule");
+        let name = Fix::GameRule.rule_name().expect("a rule");
         assert!(script.contains(&format!("Remove-NetFirewallRule -DisplayName '{name}'")));
         assert!(script.contains(&format!("New-NetFirewallRule -DisplayName '{name}'")));
         assert!(script.contains(&format!("-Protocol UDP -LocalPort {GAME_PORT}")));

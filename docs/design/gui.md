@@ -57,7 +57,7 @@ The route part sees only routing. A VPN client that drops traffic with filters w
 
 Every text about another VPN adapter is conditional ("while its VPN is connected"), because many VPN clients keep their adapter up, with its address, while disconnected. Windows reports the adapter, not the tunnel, so the window cannot tell whether that VPN is on.
 
-`Fix` names an action the window offers as a button, carrying what the action needs. The firewall rules are named by `fix::rule_name` after one pattern, and a fix replaces a rule of its own name, so running it twice leaves one rule. The command line's `fix` command carries each one out, and the window starts that command elevated. After a fix the window runs the local part again, and the new findings show whether it worked. A failed run counts too, since `fix several` may have applied some of its fixes before one failed.
+`Fix` names an action the window offers as a button, carrying what the action needs. The firewall rules are named by `Fix::rule_name` after one pattern, and a fix replaces a rule of its own name, so running it twice leaves one rule. The command line's `fix` command carries each one out, and the window starts that command elevated. After a fix the window runs the local part again, and the new findings show whether it worked. A failed run counts too, since `fix several` may have applied some of its fixes before one failed.
 
 The rules for ds3-blaze's executables follow one model, one rule per copy, which `Fix::ProgramRule` sets. [firewall-rules.md](firewall-rules.md) records why, and how the window tells its rules from the ones Windows's prompt and the player add.
 

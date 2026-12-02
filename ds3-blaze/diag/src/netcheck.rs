@@ -7,7 +7,6 @@
 //! PowerShell modules, read by [`SCRIPT`] as `|`-separated records and parsed
 //! into [`Records`]; both parts work on the parsed records only.
 
-use crate::fix::rule_name;
 use crate::p2p::GAME_PORT;
 use crate::powershell;
 use ds3_blaze_core::vpn::is_vpn;
@@ -80,7 +79,7 @@ const ON_LINK: &str = "0.0.0.0";
 /// each the address under its adapter's mask.
 pub const LOCAL_SUBNET: &str = "LocalSubnet";
 
-/// Start of the display name of every rule [`crate::fix`] adds.
+/// Start of the display name of every rule [`Fix::rule_name`] names.
 pub const OWN_PREFIX: &str = "ds3-blaze: ";
 
 /// Starts of the internal names Windows gives the rules its prompt adds.
@@ -225,6 +224,27 @@ pub enum Fix {
     ProgramRule(PathBuf),
     /// Sets the network of the adapter holding this address to Private.
     PrivateProfile(Ipv4Addr),
+}
+
+impl Fix {
+    /// Returns the display name of the firewall rule the fix adds, or `None`
+    /// when it adds none.
+    ///
+    /// Every name reads `ds3-blaze: allow <what the rule opens>`, so the rules
+    /// sort together in the firewall's list: the game's port and its purpose
+    /// for the game rule, the program's file name for the program rule.
+    pub fn rule_name(&self) -> Option<String> {
+        let opens = match self {
+            Fix::GameRule => format!("UDP {GAME_PORT} (game P2P)"),
+            Fix::ProgramRule(program) => program
+                .file_name()
+                .unwrap_or(program.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            Fix::PrivateProfile(_) => return None,
+        };
+        Some(format!("{OWN_PREFIX}allow {opens}"))
+    }
 }
 
 /// One result of a check.
@@ -814,7 +834,7 @@ fn check_ownership(records: &Records, home: &Path, findings: &mut Vec<Finding>) 
             .with_fix(fix.clone()),
         );
     }
-    let current = rule_name(&fix);
+    let current = fix.rule_name();
     for older in records.rules.iter().filter(|rule| {
         rule.ours() && same_path(&rule.program, home) && Some(&rule.name) != current.as_ref()
     }) {
@@ -932,7 +952,7 @@ fn check_program(
             );
         }
     }
-    let name = rule_name(&program.fix);
+    let name = program.fix.rule_name();
     // Rules of another name belong to the player or the game's installer and
     // are left as they are.
     let Some(rule) = rules
@@ -1165,6 +1185,19 @@ mod tests {
         findings
             .iter()
             .any(|f| f.severity == severity && f.text.contains(text))
+    }
+
+    #[test]
+    fn rule_names_share_one_pattern() {
+        assert_eq!(
+            Fix::GameRule.rule_name(),
+            Some(format!("ds3-blaze: allow UDP {GAME_PORT} (game P2P)"))
+        );
+        assert_eq!(
+            Fix::ProgramRule(PathBuf::from(r"C:\Games\ds3-blaze.exe")).rule_name(),
+            Some("ds3-blaze: allow ds3-blaze.exe".into())
+        );
+        assert_eq!(Fix::PrivateProfile(Ipv4Addr::LOCALHOST).rule_name(), None);
     }
 
     #[test]
@@ -1633,11 +1666,12 @@ mod tests {
         let mut records = records(None, vec![radmin()]);
         records.firewall = public_firewall(true);
         let mut game = rule("Any", "UDP", true);
-        game.name = crate::fix::rule_name(&Fix::GameRule).expect("a rule name");
+        game.name = Fix::GameRule.rule_name().expect("a rule name");
         game.local_ports = GAME_PORT.to_string();
         let mut serving = rule(&server.display().to_string(), "Any", true);
-        serving.name =
-            crate::fix::rule_name(&Fix::ProgramRule(server.clone())).expect("a rule name");
+        serving.name = Fix::ProgramRule(server.clone())
+            .rule_name()
+            .expect("a rule name");
         records.rules = vec![game.clone(), serving.clone()];
         let findings = local(&records, &setup(Own::Address(OWN)));
         let narrowing: Vec<&Finding> = findings
