@@ -662,7 +662,7 @@ impl Session {
                         game_id,
                         player_id,
                         slot_type,
-                        game::SetupReason::Join,
+                        snapshot::SetupReason::Join,
                         &mut self.outbox,
                     );
                     drop(games);
@@ -908,7 +908,7 @@ impl Session {
     ) -> Frame {
         let mut games = lock_games(&self.config);
         let session_id = games.next_matchmaking_id();
-        let reason = game::SetupReason::Matchmaking { session_id };
+        let reason = snapshot::SetupReason::Matchmaking { session_id };
         let found = games.find_match(player_id, version.as_deref());
         if let Some(ticket) = found.and_then(|game_id| {
             games

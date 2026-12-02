@@ -873,9 +873,8 @@ impl HostFlow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ds3_blaze_core::game::SetupReason;
     use ds3_blaze_core::server::Ports;
-    use ds3_blaze_core::snapshot::{Checkpoint, Member, Room, RoomState, Session};
+    use ds3_blaze_core::snapshot::{Checkpoint, Member, Room, RoomState, Session, SetupReason};
     use ds3_blaze_diag::reach::Stage;
 
     const OWN: Ipv4Addr = Ipv4Addr::new(26, 0, 0, 1);
