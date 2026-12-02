@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace the firewall rules Windows's prompt adds for `ds3-blaze.exe` with one rule per copy that admits only `netcheck::admitted_remote`, added before the server or the exchange opens a port, as the design specified. Built: the design file is gone, and [gui.md](../design/gui.md) (Network findings and fixes, Elevation) and [network-checks.md](../guides/network-checks.md) hold its substance.
+**Goal:** Replace the firewall rules Windows's prompt adds for `ds3-blaze.exe` with one rule per copy that admits only `netcheck::admitted_remote`, added before the server or the exchange opens a port, as the design specified. Built: [firewall-rules.md](../design/firewall-rules.md) records the design as built, and [network-checks.md](../guides/network-checks.md) lists the findings and commands.
 
 **Architecture:** `diag` learns to tell rules apart (the internal name of the rules Windows's prompt adds) and gains `Fix::ProgramRule`, whose removals a pure function, `fix::program_rule_plan`, picks. The command line gains `fix program-rule` (old name kept as an alias) and `prepare`. Each window flow runs `prepare` from its hosts step, so the hosts entry and the rule take one administrator prompt.
 
