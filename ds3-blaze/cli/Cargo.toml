@@ -1,6 +1,6 @@
 [package]
 name = "ds3-blaze-cli"
-description = "Local Blaze server for Dead Space 3 co-op over VPN"
+description = "Local Blaze server for Dead Space 3 co-op over a VPN or a LAN"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
