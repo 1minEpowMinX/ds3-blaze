@@ -47,3 +47,4 @@ How ds3-blaze answers that research, and in what stages.
 | File | Contents |
 |---|---|
 | [nexus/](nexus/description.bbcode.txt) | Text of the Nexus Mods page, in BBCode. Its "Installation", "Playing" and "Going back to EA's servers" repeat "Getting started" in the top-level README, since the page has to stand on its own, so a change to those sentences goes into both. It names no command, option or port: the window owns the procedure |
+| [nexus/changelog.txt](nexus/changelog.txt) | Changelog of the Nexus Mods page, newest version first: the version, a line of dashes, then one change per line, ending with a link to the GitHub release that lists every commit |

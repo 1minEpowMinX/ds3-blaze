@@ -1,0 +1,19 @@
+0.3.0
+-----------
+Players behind one router can now play without a VPN, over their local network.
+The window adds its own firewall rule at Start and Connect, in the same Windows prompt as the hosts entry, so Windows no longer asks to let ds3-blaze.exe through.
+The rule admits only the local network and the VPN networks, Tailscale's among them, and replaces the rules Windows's own prompt added for any address.
+The server listens only on the address the host chose. A host whose network Windows files as Public is warned.
+A failed administrator run shows the command that repeats it, and the window reads the firewall again when it regains focus.
+Upgrading from 0.2.0: the firewall rules 0.2.0 added are replaced at the first Start or Connect.
+Full list of changes: https://github.com/1minEpowMinX/ds3-blaze/releases/tag/v0.3.0
+
+0.2.0
+-----------
+ds3-blaze now opens a window: choose Host a game or Join a friend, and a banner says what to do next.
+The window checks the VPN, the hosts entry, the route and the direct link, and fixes what it finds after one Windows prompt.
+The guest's name reaches the host by itself; the host can rename guests and let in only the players they approve.
+The host sees the room, the players, the current level and the restore point.
+The server drops guests whose connection never comes up or stops responding.
+Upgrading from 0.1.0: both players should update. The command line is now ds3-blaze-cli.exe.
+Full list of changes: https://github.com/1minEpowMinX/ds3-blaze/releases/tag/v0.2.0
