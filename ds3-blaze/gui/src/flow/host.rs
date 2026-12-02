@@ -20,6 +20,7 @@ use ds3_blaze_diag::reach::Report;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::time::Instant;
 
 /// Why the player can't go back while the server runs or the game goes to
@@ -108,8 +109,12 @@ pub enum HostAction {
         peer: Ipv4Addr,
     },
     ReadHosts,
-    /// Points the game at this PC through the hosts file.
-    WriteHosts,
+    /// Prepares this PC in one elevated run: the program rule for `program`
+    /// and the hosts entry pointing the game at `hosts`, each when given.
+    Prepare {
+        hosts: Option<Ipv4Addr>,
+        program: Option<PathBuf>,
+    },
     StartServer {
         advertise: Ipv4Addr,
         roster: Roster,
@@ -136,7 +141,10 @@ pub enum HostAction {
 /// Which elevated command line run is awaited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Elevation {
-    Hosts,
+    /// `prepare`, with the program rule when `rule` holds.
+    Prepare {
+        rule: bool,
+    },
     Fix,
     Restore,
 }
@@ -172,6 +180,8 @@ pub struct HostFlow {
     starting: bool,
     /// Whether the hosts entry was written during this start.
     wrote_hosts: bool,
+    /// Whether this start asked to set the program rule.
+    prepared: bool,
     /// Whether the next hosts state is read after restoring the EA servers.
     restoring: bool,
     /// The running server's ports, `None` while no server runs.
@@ -207,6 +217,7 @@ impl HostFlow {
             elevation_error: None,
             starting: false,
             wrote_hosts: false,
+            prepared: false,
             restoring: false,
             ports: None,
             snapshot: Snapshot::default(),
@@ -551,6 +562,7 @@ impl HostFlow {
                 }
                 self.starting = true;
                 self.wrote_hosts = false;
+                self.prepared = false;
                 self.elevation_error = None;
                 self.check_network()
             }
@@ -664,6 +676,8 @@ impl HostFlow {
             Ok(state) => state.to_string(),
             Err(err) => format!("the hosts file cannot be read: {err}"),
         };
+        // Read before `step` below shadows the module.
+        let rule = step::program_rule(&self.steps).filter(|_| !self.prepared);
         let step = &mut self.steps[HOSTS];
         step.details = vec![
             Detail::Text(text.clone()),
@@ -685,7 +699,7 @@ impl HostFlow {
             return Vec::new();
         }
         match state {
-            Ok(State::Redirected(address)) if address == Ipv4Addr::LOCALHOST => {
+            Ok(State::Redirected(address)) if address == Ipv4Addr::LOCALHOST && rule.is_none() => {
                 step.status = Status::Ok;
                 step.summary = DONE[HOSTS].into();
                 step.details
@@ -705,12 +719,12 @@ impl HostFlow {
                     },
                 }]
             }
+            Ok(State::Redirected(address)) if address == Ipv4Addr::LOCALHOST => {
+                self.prepare(None, rule)
+            }
             _ if !self.wrote_hosts => {
                 self.wrote_hosts = true;
-                self.elevation = Some(Elevation::Hosts);
-                step.status = Status::Running;
-                step.summary = PROMPT.into();
-                vec![HostAction::WriteHosts]
+                self.prepare(Some(Ipv4Addr::LOCALHOST), rule)
             }
             _ => {
                 self.starting = false;
@@ -721,13 +735,31 @@ impl HostFlow {
         }
     }
 
+    /// Returns the elevated run that prepares this PC: the program rule for
+    /// `program` and the hosts entry for `hosts`, each when given.
+    fn prepare(&mut self, hosts: Option<Ipv4Addr>, program: Option<PathBuf>) -> Vec<HostAction> {
+        let rule = program.is_some();
+        self.prepared |= rule;
+        self.elevation = Some(Elevation::Prepare { rule });
+        let step = &mut self.steps[HOSTS];
+        step.status = Status::Running;
+        step.summary = PROMPT.into();
+        vec![HostAction::Prepare { hosts, program }]
+    }
+
     fn elevated(&mut self, result: io::Result<()>, now: Instant) -> Vec<HostAction> {
         // A declined prompt changes nothing, while a run that failed may
         // have applied some of several fixes.
         let declined = matches!(&result, Err(err) if err.kind() == io::ErrorKind::PermissionDenied);
         self.elevation_error = result.err().as_ref().map(Failure::from);
         match self.elevation.take() {
-            Some(Elevation::Hosts) => vec![HostAction::ReadHosts],
+            Some(Elevation::Prepare { rule }) if rule && !declined => {
+                // The rule's outcome shows in the findings; a run that failed
+                // in part shows its command beside them.
+                self.fix_error = self.elevation_error.clone();
+                self.check_network()
+            }
+            Some(Elevation::Prepare { .. }) => vec![HostAction::ReadHosts],
             Some(Elevation::Fix) => {
                 self.fix_error = self.elevation_error.take();
                 if declined {
@@ -1153,7 +1185,10 @@ mod tests {
         );
         assert_eq!(
             flow.apply(HostInput::Hosts(Ok(State::EaServers)), now),
-            [HostAction::WriteHosts]
+            [HostAction::Prepare {
+                hosts: Some(Ipv4Addr::LOCALHOST),
+                program: None
+            }]
         );
         assert_eq!(
             flow.apply(HostInput::Elevated(Ok(())), now),
@@ -1551,6 +1586,113 @@ mod tests {
         flow.steps()[LINK]
             .details
             .contains(&Detail::Text(format!("the fix failed: {error}")))
+    }
+
+    const EXE: &str = r"C:\Games\ds3-blaze\ds3-blaze.exe";
+
+    /// Returns a network check result that offers the program rule.
+    fn without_program_rule() -> HostInput {
+        HostInput::Network(Ok(Network {
+            local: vec![Finding {
+                severity: ds3_blaze_diag::netcheck::Severity::Warning,
+                text: "no rule allows inbound TCP".into(),
+                fix: Some(Fix::ProgramRule(EXE.into())),
+            }],
+            ..Network::default()
+        }))
+    }
+
+    /// Returns a flow whose start found the program rule missing and the
+    /// hosts entry `state`.
+    fn starting_with(state: State) -> (HostFlow, Vec<HostAction>) {
+        let mut flow = flow();
+        let now = Instant::now();
+        flow.apply(HostInput::Click(Click::StartServer), now);
+        flow.apply(without_program_rule(), now);
+        let actions = flow.apply(HostInput::Hosts(Ok(state)), now);
+        (flow, actions)
+    }
+
+    fn starts_the_server(actions: &[HostAction]) -> bool {
+        matches!(actions, [HostAction::StartServer { .. }])
+    }
+
+    #[test]
+    fn a_start_sets_the_hosts_entry_and_the_program_rule_in_one_run() {
+        let now = Instant::now();
+        let (mut flow, actions) = starting_with(State::EaServers);
+        assert_eq!(
+            actions,
+            [HostAction::Prepare {
+                hosts: Some(Ipv4Addr::LOCALHOST),
+                program: Some(EXE.into())
+            }]
+        );
+        assert_eq!(
+            flow.apply(HostInput::Elevated(Ok(())), now),
+            [HostAction::CheckNetwork { own: OWN }]
+        );
+        assert_eq!(
+            flow.apply(HostInput::Network(Ok(Network::default())), now),
+            [HostAction::ReadHosts]
+        );
+        let start = flow.apply(
+            HostInput::Hosts(Ok(State::Redirected(Ipv4Addr::LOCALHOST))),
+            now,
+        );
+        assert!(starts_the_server(&start), "{start:?}");
+    }
+
+    #[test]
+    fn a_start_with_the_hosts_entry_in_place_asks_for_the_rule_alone() {
+        let (_, actions) = starting_with(State::Redirected(Ipv4Addr::LOCALHOST));
+        assert_eq!(
+            actions,
+            [HostAction::Prepare {
+                hosts: None,
+                program: Some(EXE.into())
+            }]
+        );
+    }
+
+    #[test]
+    fn a_declined_rule_lets_the_start_go_on() {
+        let now = Instant::now();
+        let (mut flow, _) = starting_with(State::Redirected(Ipv4Addr::LOCALHOST));
+        let declined = io::Error::new(io::ErrorKind::PermissionDenied, "declined");
+        assert_eq!(
+            flow.apply(HostInput::Elevated(Err(declined)), now),
+            [HostAction::ReadHosts]
+        );
+        let start = flow.apply(
+            HostInput::Hosts(Ok(State::Redirected(Ipv4Addr::LOCALHOST))),
+            now,
+        );
+        assert!(starts_the_server(&start), "asked once: {start:?}");
+    }
+
+    #[test]
+    fn a_rule_that_failed_shows_with_the_direct_link() {
+        let now = Instant::now();
+        let (mut flow, _) = starting_with(State::Redirected(Ipv4Addr::LOCALHOST));
+        flow.apply(
+            HostInput::Elevated(Err(io::Error::other("exit code 1"))),
+            now,
+        );
+        assert_eq!(
+            flow.apply(without_program_rule(), now),
+            [HostAction::ReadHosts]
+        );
+        let start = flow.apply(
+            HostInput::Hosts(Ok(State::Redirected(Ipv4Addr::LOCALHOST))),
+            now,
+        );
+        assert!(starts_the_server(&start), "{start:?}");
+        assert!(
+            says_the_fix_failed(&flow, "exit code 1"),
+            "{:?}",
+            flow.steps()[LINK]
+        );
     }
 
     #[test]

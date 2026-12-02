@@ -65,6 +65,17 @@ enum Command {
     /// console run as administrator.
     #[command(subcommand)]
     Fix(FixCommand),
+    /// Prepares this PC for a host's start or a guest's connection in one run:
+    /// the rule `fix program-rule` adds, then the hosts entry `hosts enable`
+    /// writes; needs a console run as administrator.
+    Prepare {
+        /// Points the game at the server at IP, as `hosts enable --address`.
+        #[arg(long, value_name = "IP")]
+        hosts: Option<Ipv4Addr>,
+        /// Applies `fix program-rule` for the program at PATH.
+        #[arg(long, value_name = "PATH")]
+        program_rule: Option<PathBuf>,
+    },
     /// Checks every connection the game makes to the host's server before it
     /// joins: the hosts entry, the redirector, the Blaze server and QoS; with
     /// --name, also sends this player's nickname to the host's server.
@@ -91,9 +102,12 @@ enum Command {
 enum FixCommand {
     /// Adds a Windows Firewall rule allowing inbound UDP on the game's P2P port.
     GameRule,
-    /// Adds a Windows Firewall rule allowing inbound traffic to the program
-    /// that runs the server.
-    ServerRule {
+    /// Makes this copy's Windows Firewall rule the only one of ds3-blaze's for
+    /// the program: removes the rules Windows's prompt added for any ds3-blaze
+    /// program and ds3-blaze's rules for other folders, then adds one admitting
+    /// the local subnet and the VPN networks.
+    #[command(alias = "server-rule")]
+    ProgramRule {
         /// The program; the default is this executable.
         #[arg(long, value_name = "PATH")]
         program: Option<PathBuf>,
@@ -110,9 +124,9 @@ enum FixCommand {
         /// Adds the rule `game-rule` adds.
         #[arg(long)]
         game_rule: bool,
-        /// Adds the rule `server-rule` adds for the program at PATH.
-        #[arg(long, value_name = "PATH")]
-        server_rule: Option<PathBuf>,
+        /// Applies `program-rule` for the program at PATH.
+        #[arg(long, value_name = "PATH", alias = "server-rule")]
+        program_rule: Option<PathBuf>,
         /// Sets the network of the adapter holding IP to Private.
         #[arg(long, value_name = "IP")]
         network_profile: Option<Ipv4Addr>,
@@ -426,15 +440,15 @@ fn hinting_administrator(err: io::Error, elevated: bool) -> io::Error {
 fn run_fix(command: FixCommand) -> io::Result<()> {
     let fix = match command {
         FixCommand::GameRule => Fix::GameRule,
-        FixCommand::ServerRule { program } => {
-            Fix::ServerRule(program.map_or_else(std::env::current_exe, Ok)?)
+        FixCommand::ProgramRule { program } => {
+            Fix::ProgramRule(program.map_or_else(std::env::current_exe, Ok)?)
         }
         FixCommand::NetworkProfile { address } => Fix::PrivateProfile(address),
         FixCommand::Several {
             game_rule,
-            server_rule,
+            program_rule,
             network_profile,
-        } => return run_several(&several(game_rule, server_rule, network_profile)),
+        } => return run_several(&several(game_rule, program_rule, network_profile)),
     };
     fix::apply(&fix).map_err(needing_administrator)?;
     println!("done; net-check shows the new state");
@@ -445,14 +459,14 @@ fn run_fix(command: FixCommand) -> io::Result<()> {
 /// flags in the help.
 fn several(
     game_rule: bool,
-    server_rule: Option<PathBuf>,
+    program_rule: Option<PathBuf>,
     network_profile: Option<Ipv4Addr>,
 ) -> Vec<Fix> {
     let mut fixes = Vec::new();
     if game_rule {
         fixes.push(Fix::GameRule);
     }
-    fixes.extend(server_rule.map(Fix::ServerRule));
+    fixes.extend(program_rule.map(Fix::ProgramRule));
     fixes.extend(network_profile.map(Fix::PrivateProfile));
     fixes
 }
@@ -463,7 +477,7 @@ fn run_several(fixes: &[Fix]) -> io::Result<()> {
     if fixes.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "name at least one fix: --game-rule, --server-rule or --network-profile",
+            "name at least one fix: --game-rule, --program-rule or --network-profile",
         ));
     }
     let mut failed = 0;
@@ -483,6 +497,59 @@ fn run_several(fixes: &[Fix]) -> io::Result<()> {
         )));
     }
     println!("net-check shows the new state");
+    Ok(())
+}
+
+/// Applies the program rule for `program_rule`, then points the game at
+/// `address`, going on after a part that fails.
+///
+/// # Errors
+///
+/// Returns an error naming how many parts failed when any did, or when no
+/// part is named.
+fn prepare(address: Option<Ipv4Addr>, program_rule: Option<PathBuf>) -> io::Result<()> {
+    if address.is_none() && program_rule.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "name a part: --hosts, --program-rule or both",
+        ));
+    }
+    let mut parts = Vec::new();
+    // The rule comes first, so it exists before anything opens a port.
+    if let Some(program) = program_rule {
+        parts.push((
+            "program rule",
+            fix::apply(&Fix::ProgramRule(program)).map_err(needing_administrator),
+        ));
+    }
+    if let Some(address) = address {
+        parts.push(("hosts entry", hosts(HostsCommand::Enable { address })));
+    }
+    parts_outcome(parts)
+}
+
+/// Prints each of `parts` with its outcome.
+///
+/// # Errors
+///
+/// Returns an error naming how many parts failed when any did.
+fn parts_outcome(parts: Vec<(&str, io::Result<()>)>) -> io::Result<()> {
+    let total = parts.len();
+    let mut failed = 0;
+    for (part, outcome) in parts {
+        match outcome {
+            Ok(()) => println!("{part}: done"),
+            Err(err) => {
+                failed += 1;
+                println!("{part}: {err}");
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(io::Error::other(format!(
+            "{failed} of {total} parts failed"
+        )));
+    }
     Ok(())
 }
 
@@ -547,16 +614,16 @@ fn fix_command(fix: &Fix) -> String {
 
 /// Returns the command line that carries out `fix` with the executable
 /// started as `invoked`; the server rule names its program only when it is
-/// not `current_exe`, which `fix server-rule` takes by default.
+/// not `current_exe`, which `fix program-rule` takes by default.
 fn fix_command_from(fix: &Fix, invoked: &str, current_exe: Option<&std::path::Path>) -> String {
     let exe = shell_exe(invoked);
     match fix {
         Fix::GameRule => format!("{exe} fix game-rule"),
-        Fix::ServerRule(program) if Some(program.as_path()) == current_exe => {
-            format!("{exe} fix server-rule")
+        Fix::ProgramRule(program) if Some(program.as_path()) == current_exe => {
+            format!("{exe} fix program-rule")
         }
-        Fix::ServerRule(program) => {
-            format!("{exe} fix server-rule --program \"{}\"", program.display())
+        Fix::ProgramRule(program) => {
+            format!("{exe} fix program-rule --program \"{}\"", program.display())
         }
         Fix::PrivateProfile(address) => format!("{exe} fix network-profile --address {address}"),
     }
@@ -625,6 +692,10 @@ async fn main() -> ExitCode {
         Command::Serve(args) => printing_log(serve(args)).await,
         Command::Hosts(command) => hosts(command),
         Command::Fix(command) => run_fix(command),
+        Command::Prepare {
+            hosts: address,
+            program_rule,
+        } => prepare(address, program_rule),
         Command::NetCheck { peer, address } => net_check_command(peer, address),
         Command::P2pCheck(args) => p2p_check(args).await,
         Command::Reach { host, expect, name } => {
@@ -687,19 +758,19 @@ mod tests {
         );
         assert_eq!(
             fix_command_from(
-                &Fix::ServerRule(exe.into()),
+                &Fix::ProgramRule(exe.into()),
                 &exe.display().to_string(),
                 Some(exe)
             ),
-            r#"& "C:\My Games\ds3-blaze-cli.exe" fix server-rule"#
+            r#"& "C:\My Games\ds3-blaze-cli.exe" fix program-rule"#
         );
         assert_eq!(
             fix_command_from(
-                &Fix::ServerRule(r"D:\gui.exe".into()),
+                &Fix::ProgramRule(r"D:\gui.exe".into()),
                 "ds3-blaze",
                 Some(exe)
             ),
-            r#"ds3-blaze fix server-rule --program "D:\gui.exe""#
+            r#"ds3-blaze fix program-rule --program "D:\gui.exe""#
         );
         assert_eq!(
             fix_command_from(
@@ -724,19 +795,74 @@ mod tests {
         .expect("the flags parse");
         let Command::Fix(FixCommand::Several {
             game_rule,
-            server_rule,
+            program_rule,
             network_profile,
         }) = cli.command
         else {
             panic!("not fix several");
         };
         assert_eq!(
-            several(game_rule, server_rule, network_profile),
+            several(game_rule, program_rule, network_profile),
             [
                 Fix::GameRule,
                 Fix::PrivateProfile(Ipv4Addr::new(26, 0, 0, 2))
             ]
         );
+    }
+
+    #[test]
+    fn the_server_rule_names_still_parse() {
+        let cli = Cli::try_parse_from(["ds3-blaze-cli", "fix", "server-rule"]).expect("parses");
+        assert!(matches!(
+            cli.command,
+            Command::Fix(FixCommand::ProgramRule { program: None })
+        ));
+        let cli = Cli::try_parse_from([
+            "ds3-blaze-cli",
+            "fix",
+            "several",
+            "--server-rule",
+            r"C:\x.exe",
+        ])
+        .expect("parses");
+        let Command::Fix(FixCommand::Several { program_rule, .. }) = cli.command else {
+            panic!("not fix several");
+        };
+        assert_eq!(program_rule, Some(PathBuf::from(r"C:\x.exe")));
+    }
+
+    #[test]
+    fn prepare_parses_both_parts() {
+        let cli = Cli::try_parse_from([
+            "ds3-blaze-cli",
+            "prepare",
+            "--hosts",
+            "127.0.0.1",
+            "--program-rule",
+            r"C:\x.exe",
+        ])
+        .expect("parses");
+        let Command::Prepare {
+            hosts,
+            program_rule,
+        } = cli.command
+        else {
+            panic!("not prepare");
+        };
+        assert_eq!(hosts, Some(Ipv4Addr::LOCALHOST));
+        assert_eq!(program_rule, Some(PathBuf::from(r"C:\x.exe")));
+    }
+
+    #[test]
+    fn prepare_fails_naming_how_many_parts_failed() {
+        assert!(parts_outcome(vec![("program rule", Ok(()))]).is_ok());
+        let err = parts_outcome(vec![
+            ("program rule", Ok(())),
+            ("hosts entry", Err(io::Error::other("denied"))),
+        ])
+        .expect_err("a part failed");
+        assert_eq!(err.to_string(), "1 of 2 parts failed");
+        assert!(prepare(None, None).is_err(), "prepare names no part");
     }
 
     #[test]

@@ -13,6 +13,7 @@ use ds3_blaze_diag::p2p::{Outcome, Progress};
 use ds3_blaze_diag::reach::{Report, Stage};
 use std::io;
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::time::Instant;
 
 /// Why the player can't go back while the game goes to the host's PC.
@@ -75,7 +76,12 @@ pub enum GuestAction {
         peer: Ipv4Addr,
     },
     ReadHosts,
-    WriteHosts(Ipv4Addr),
+    /// Prepares this PC in one elevated run: the program rule for `program`
+    /// and the hosts entry pointing the game at `hosts`, each when given.
+    Prepare {
+        hosts: Option<Ipv4Addr>,
+        program: Option<PathBuf>,
+    },
     Reach {
         host: Ipv4Addr,
         name: String,
@@ -91,7 +97,10 @@ pub enum GuestAction {
 /// Which elevated command line run is awaited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Elevation {
-    Hosts,
+    /// `prepare`, with the program rule when `rule` holds.
+    Prepare {
+        rule: bool,
+    },
     Fix,
     Restore,
 }
@@ -121,6 +130,8 @@ pub struct GuestFlow {
     elevation_error: Option<Failure>,
     /// Whether the hosts entry was written during this connection.
     wrote_hosts: bool,
+    /// Whether this connection asked to set the program rule.
+    prepared: bool,
     /// Whether the next hosts state is read after restoring the EA servers.
     restoring: bool,
 }
@@ -158,6 +169,7 @@ impl GuestFlow {
             elevation: None,
             elevation_error: None,
             wrote_hosts: false,
+            prepared: false,
             restoring: false,
         };
         flow.reset(Instant::now());
@@ -361,6 +373,7 @@ impl GuestFlow {
             Click::Connect => {
                 self.reset(now);
                 self.wrote_hosts = false;
+                self.prepared = false;
                 self.elevation_error = None;
                 self.check_network()
             }
@@ -476,6 +489,8 @@ impl GuestFlow {
             Ok(state) => state.to_string(),
             Err(err) => format!("the hosts file cannot be read: {err}"),
         };
+        // Read before `step` below shadows the module.
+        let rule = step::program_rule(&self.steps).filter(|_| !self.prepared);
         let step = &mut self.steps[HOSTS];
         step.details = vec![
             Detail::Text(text.clone()),
@@ -494,7 +509,7 @@ impl GuestFlow {
             return Vec::new();
         }
         match state {
-            Ok(State::Redirected(address)) if address == self.host => {
+            Ok(State::Redirected(address)) if address == self.host && rule.is_none() => {
                 step.status = Status::Ok;
                 step.summary = DONE[HOSTS].into();
                 step.details
@@ -507,12 +522,10 @@ impl GuestFlow {
                     name: self.name.clone(),
                 }]
             }
+            Ok(State::Redirected(address)) if address == self.host => self.prepare(None, rule),
             _ if !self.wrote_hosts => {
                 self.wrote_hosts = true;
-                self.elevation = Some(Elevation::Hosts);
-                step.status = Status::Running;
-                step.summary = PROMPT.into();
-                vec![GuestAction::WriteHosts(self.host)]
+                self.prepare(Some(self.host), rule)
             }
             _ => {
                 step.status = Status::Failed;
@@ -522,13 +535,31 @@ impl GuestFlow {
         }
     }
 
+    /// Returns the elevated run that prepares this PC: the program rule for
+    /// `program` and the hosts entry for `hosts`, each when given.
+    fn prepare(&mut self, hosts: Option<Ipv4Addr>, program: Option<PathBuf>) -> Vec<GuestAction> {
+        let rule = program.is_some();
+        self.prepared |= rule;
+        self.elevation = Some(Elevation::Prepare { rule });
+        let step = &mut self.steps[HOSTS];
+        step.status = Status::Running;
+        step.summary = PROMPT.into();
+        vec![GuestAction::Prepare { hosts, program }]
+    }
+
     fn elevated(&mut self, result: io::Result<()>, now: Instant) -> Vec<GuestAction> {
         // A declined prompt changes nothing, while a run that failed may
         // have applied some of several fixes.
         let declined = matches!(&result, Err(err) if err.kind() == io::ErrorKind::PermissionDenied);
         self.elevation_error = result.err().as_ref().map(Failure::from);
         match self.elevation.take() {
-            Some(Elevation::Hosts) => vec![GuestAction::ReadHosts],
+            Some(Elevation::Prepare { rule }) if rule && !declined => {
+                // The rule's outcome shows in the findings; a run that failed
+                // in part shows its command beside them.
+                self.fix_error = self.elevation_error.clone();
+                self.check_network()
+            }
+            Some(Elevation::Prepare { .. }) => vec![GuestAction::ReadHosts],
             Some(Elevation::Fix) => {
                 self.fix_error = self.elevation_error.take();
                 if declined {
@@ -670,6 +701,80 @@ mod tests {
         }
     }
 
+    const EXE: &str = r"C:\Games\ds3-blaze\ds3-blaze.exe";
+
+    /// Returns a network check result that offers the program rule.
+    fn without_program_rule() -> GuestInput {
+        GuestInput::Network(Ok(Network {
+            local: vec![Finding {
+                fix: Some(Fix::ProgramRule(EXE.into())),
+                ..finding(Severity::Note, "no rule names the window")
+            }],
+            ..Network::default()
+        }))
+    }
+
+    #[test]
+    fn connect_sets_the_hosts_entry_and_the_program_rule_in_one_run() {
+        let mut flow = flow();
+        let now = Instant::now();
+        flow.apply(GuestInput::Click(Click::Connect), now);
+        assert_eq!(
+            flow.apply(without_program_rule(), now),
+            [GuestAction::ReadHosts]
+        );
+        assert_eq!(
+            flow.apply(GuestInput::Hosts(Ok(State::EaServers)), now),
+            [GuestAction::Prepare {
+                hosts: Some(HOST),
+                program: Some(EXE.into())
+            }]
+        );
+        assert_eq!(
+            flow.apply(GuestInput::Elevated(Ok(())), now),
+            [GuestAction::CheckNetwork {
+                own: OWN,
+                peer: HOST
+            }]
+        );
+        assert_eq!(
+            flow.apply(GuestInput::Network(Ok(Network::default())), now),
+            [GuestAction::ReadHosts]
+        );
+        assert_eq!(
+            flow.apply(GuestInput::Hosts(Ok(State::Redirected(HOST))), now),
+            [GuestAction::Reach {
+                host: HOST,
+                name: "Carver".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_declined_rule_lets_the_connection_go_on() {
+        let mut flow = flow();
+        let now = Instant::now();
+        flow.apply(GuestInput::Click(Click::Connect), now);
+        flow.apply(without_program_rule(), now);
+        assert_eq!(
+            flow.apply(GuestInput::Hosts(Ok(State::Redirected(HOST))), now),
+            [GuestAction::Prepare {
+                hosts: None,
+                program: Some(EXE.into())
+            }]
+        );
+        let declined = io::Error::new(io::ErrorKind::PermissionDenied, "declined");
+        assert_eq!(
+            flow.apply(GuestInput::Elevated(Err(declined)), now),
+            [GuestAction::ReadHosts]
+        );
+        assert!(matches!(
+            flow.apply(GuestInput::Hosts(Ok(State::Redirected(HOST))), now)
+                .as_slice(),
+            [GuestAction::Reach { .. }]
+        ));
+    }
+
     fn clean_network() -> GuestInput {
         GuestInput::Network(Ok(Network {
             local: vec![finding(Severity::Ok, "VPN adapter is up")],
@@ -753,7 +858,10 @@ mod tests {
         assert_eq!(flow.apply(clean_network(), now), [GuestAction::ReadHosts]);
         assert_eq!(
             flow.apply(GuestInput::Hosts(Ok(State::EaServers)), now),
-            [GuestAction::WriteHosts(HOST)]
+            [GuestAction::Prepare {
+                hosts: Some(HOST),
+                program: None
+            }]
         );
         assert_eq!(
             flow.apply(GuestInput::Elevated(Ok(())), now),

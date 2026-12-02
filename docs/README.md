@@ -21,13 +21,13 @@ How ds3-blaze answers that research, and in what stages.
 | [architecture.md](design/architecture.md) | Layout with the emulator and a VPN, existing work, sources |
 | [plan.md](design/plan.md) | Work stages and their status, risks and open questions |
 | [gui.md](design/gui.md) | The players' window, the workspace and the command line: what each part is for and why it works that way |
-| [firewall-rules.md](design/firewall-rules.md) | Design, not built yet: one firewall rule per copy of the window, replacing the rules Windows's prompt adds |
 
 ## Plans
 
 | File | Contents |
 |---|---|
 | [2026-11-26-gui.md](plans/2026-11-26-gui.md) | Stages that carry out [gui.md](design/gui.md), with step-by-step tasks for the next one |
+| [2026-12-01-firewall-rules.md](plans/2026-12-01-firewall-rules.md) | Built: the tasks that gave each copy of the window one firewall rule, replacing the rules Windows's prompt adds |
 
 ## Guides
 

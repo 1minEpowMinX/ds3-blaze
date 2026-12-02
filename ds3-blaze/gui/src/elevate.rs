@@ -6,8 +6,9 @@
 use ds3_blaze_diag::netcheck::Fix;
 use std::ffi::OsStr;
 use std::io;
+use std::net::Ipv4Addr;
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{
@@ -31,8 +32,8 @@ pub fn fix_args(fix: &Fix) -> Vec<String> {
     let mut args = vec!["fix".to_string()];
     match fix {
         Fix::GameRule => args.push("game-rule".into()),
-        Fix::ServerRule(program) => args.extend([
-            "server-rule".into(),
+        Fix::ProgramRule(program) => args.extend([
+            "program-rule".into(),
             "--program".into(),
             program.display().to_string(),
         ]),
@@ -55,8 +56,8 @@ pub fn fixes_args(fixes: &[Fix]) -> Vec<String> {
     for fix in fixes {
         match fix {
             Fix::GameRule => args.push("--game-rule".into()),
-            Fix::ServerRule(program) => {
-                args.extend(["--server-rule".into(), program.display().to_string()])
+            Fix::ProgramRule(program) => {
+                args.extend(["--program-rule".into(), program.display().to_string()])
             }
             Fix::PrivateProfile(address) => {
                 args.extend(["--network-profile".into(), address.to_string()])
@@ -68,7 +69,7 @@ pub fn fixes_args(fixes: &[Fix]) -> Vec<String> {
 
 /// Returns the command line's arguments for pointing the game at `address`
 /// through the hosts file, or back at the EA servers for `None`.
-pub fn hosts_args(address: Option<std::net::Ipv4Addr>) -> Vec<String> {
+pub fn hosts_args(address: Option<Ipv4Addr>) -> Vec<String> {
     match address {
         Some(address) => vec![
             "hosts".into(),
@@ -78,6 +79,20 @@ pub fn hosts_args(address: Option<std::net::Ipv4Addr>) -> Vec<String> {
         ],
         None => vec!["hosts".into(), "disable".into()],
     }
+}
+
+/// Returns the command line's arguments for preparing this PC for a start:
+/// the program rule for `program` and the hosts entry pointing the game at
+/// `hosts`, each when given.
+pub fn prepare_args(hosts: Option<Ipv4Addr>, program: Option<&Path>) -> Vec<String> {
+    let mut args = vec!["prepare".to_string()];
+    if let Some(address) = hosts {
+        args.extend(["--hosts".into(), address.to_string()]);
+    }
+    if let Some(program) = program {
+        args.extend(["--program-rule".into(), program.display().to_string()]);
+    }
+    args
 }
 
 /// Returns `args` joined into one command line that `CommandLineToArgvW`
@@ -316,12 +331,12 @@ mod tests {
     #[test]
     fn a_powershell_command_runs_the_program_by_its_full_path() {
         let args = fixes_args(&[
-            Fix::ServerRule(r"C:\Ann's Games\ds3-blaze.exe".into()),
+            Fix::ProgramRule(r"C:\Ann's Games\ds3-blaze.exe".into()),
             Fix::PrivateProfile(std::net::Ipv4Addr::new(26, 0, 0, 2)),
         ]);
         assert_eq!(
             powershell_command(r"D:\My Games\ds3-blaze-cli.exe", &args),
-            r"& 'D:\My Games\ds3-blaze-cli.exe' fix several --server-rule 'C:\Ann''s Games\ds3-blaze.exe' --network-profile 26.0.0.2"
+            r"& 'D:\My Games\ds3-blaze-cli.exe' fix several --program-rule 'C:\Ann''s Games\ds3-blaze.exe' --network-profile 26.0.0.2"
         );
         assert_eq!(
             powershell_command(r"D:\ds3\ds3-blaze-cli.exe", &hosts_args(None)),
@@ -338,7 +353,7 @@ mod tests {
     fn several_fixes_run_as_fix_several() {
         let fixes = [
             Fix::GameRule,
-            Fix::ServerRule(r"C:\My Games\ds3-blaze.exe".into()),
+            Fix::ProgramRule(r"C:\My Games\ds3-blaze.exe".into()),
             Fix::PrivateProfile(std::net::Ipv4Addr::new(26, 0, 0, 2)),
         ];
         assert_eq!(
@@ -347,11 +362,31 @@ mod tests {
                 "fix",
                 "several",
                 "--game-rule",
-                "--server-rule",
+                "--program-rule",
                 r"C:\My Games\ds3-blaze.exe",
                 "--network-profile",
                 "26.0.0.2"
             ]
+        );
+    }
+
+    #[test]
+    fn prepare_names_the_parts_it_is_given() {
+        let program = Path::new(r"C:\My Games\ds3-blaze.exe");
+        assert_eq!(
+            prepare_args(Some(Ipv4Addr::LOCALHOST), Some(program)),
+            [
+                "prepare",
+                "--hosts",
+                "127.0.0.1",
+                "--program-rule",
+                r"C:\My Games\ds3-blaze.exe"
+            ]
+        );
+        assert_eq!(prepare_args(None, Some(program))[1], "--program-rule");
+        assert_eq!(
+            prepare_args(Some(Ipv4Addr::LOCALHOST), None),
+            ["prepare", "--hosts", "127.0.0.1"]
         );
     }
 

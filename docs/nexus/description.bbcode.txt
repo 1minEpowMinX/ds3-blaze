@@ -46,7 +46,7 @@ Both players extract the archive into an empty folder of its own, outside the ga
 [list]
 [*]A step that fails opens by itself and says what is wrong. [b]Fix it[/b] in the banner applies every fix it found at once, with one Windows prompt.[/*]
 [*]The direct link check runs on both PCs at once, as soon as the guest connects. If it fails, both close the game and the guest presses [b]Check again[/b], which reruns it on both PCs.[/*]
-[*]If Windows asks whether to let [i]ds3-blaze.exe[/i] through the firewall, allow it.[/*]
+[*]The window adds its own firewall rule when it starts. If Windows still asks whether to let [i]ds3-blaze.exe[/i] through, for instance after you declined the window's permission prompt, allow it.[/*]
 [*]The README inside the archive covers the command line, for checking the network by hand.[/*]
 [/list]
 [size=6][b]Known limitations[/b][/size]

@@ -59,6 +59,8 @@ Every text about another VPN adapter is conditional ("while its VPN is connected
 
 `Fix` names an action the window offers as a button, carrying what the action needs. The firewall rules are named by `fix::rule_name` after one pattern, and a fix replaces a rule of its own name, so running it twice leaves one rule. The command line's `fix` command carries each one out, and the window starts that command elevated. After a fix the window runs the local part again, and the new findings show whether it worked. A failed run counts too, since `fix several` may have applied some of its fixes before one failed.
 
+The rules for ds3-blaze's executables follow one model: one rule per copy, named by `fix::rule_name`, admitting `netcheck::admitted_remote`. `Fix::ProgramRule` makes it so, and `fix::program_rule_plan` picks what it removes: the rules Windows's prompt added (`Rule::from_prompt`, by their internal name) and ds3-blaze's own rules for the program or for another folder. A rule the player named stays. The check reports the prompt's rules, older names and other folders' rules (`check_ownership` in `netcheck.rs`); other folders' rules carry no fix of their own, so an unused folder neither holds the setup open nor asks for administrator rights, and the next program rule removes them.
+
 ### P2P check
 
 `p2p` is the exchange `p2p-check` runs: both sides ping each other's address on `GAME_PORT` and answer the other's pings, as the game does. Both players run the same exchange; the windows add only the guest's request for it, `qos::LINK_PATH`.
@@ -125,7 +127,7 @@ The banner is a pure function of a mode's state (`GuestFlow::banner`, `HostFlow:
 
 "Fix it" applies every fix the findings offer in one elevated run of `fix several`, so the player sees one administrator prompt. It runs the local part first and applies only the fixes the fresh findings still offer, with no prompt when none remain, since the rules may have changed after the findings were read (`checks::Purpose::Fix`). A finding's own fix button does the same for its fix.
 
-Windows asks whether to let a program through the firewall when the program opens a port: the host's server as it starts, either window's exchange as it binds `GAME_PORT`. The answer adds an allow or a block rule after the local part read the rules. So when the window regains the focus after a port opened, or while a fix is offered, it reads the local part again (`HostFlow::refresh`, `GuestFlow::refresh`), no sooner than `REFRESH_INTERVAL` in `app.rs` after the last such check. That check only redraws the findings; the guest's steps after the network do not follow it, since the game may hold its port by then.
+Windows still asks whether to let a program through when it opens a port while no rule names it, as after a declined prompt: the host's server as it starts, either window's exchange as it binds `GAME_PORT`. The answer adds an allow or a block rule after the local part read the rules. So when the window regains the focus after a port opened, or while a fix is offered, it reads the local part again (`HostFlow::refresh`, `GuestFlow::refresh`), no sooner than `REFRESH_INTERVAL` in `app.rs` after the last such check. That check only redraws the findings; the guest's steps after the network do not follow it, since the game may hold its port by then.
 
 The banner's button is the only place "Connect", "Start server" and "Fix it" appear; the rows do not repeat it.
 
@@ -171,6 +173,8 @@ Writing the hosts file and applying fixes need administrator rights. The window 
 
 A run that exits with a code other than 0 has failed, and the step that started it says so. The elevated run is hidden and its error output goes nowhere, so the step shows the PowerShell command that repeats the run, with the command line's full path and a button that copies it (`elevate::Failure`). Run by hand in a PowerShell started as administrator, the command prints the reason. A declined prompt changes nothing and checks nothing again.
 
+Start and Connect run the command line's `prepare`: the program rule when the findings offer it, and the hosts entry when it is missing, in one prompt, before the server or the exchange opens a port, so Windows does not ask to let the window through. With the hosts entry in place, a missing rule alone takes a prompt of its own; declining it lets the start go on, and Windows asks instead. `prepared` in each flow keeps a start from asking twice.
+
 A button that starts such a run carries a shield before its label and the hover text "Windows asks for permission". The flow that builds the button marks it (`Button::elevated`), and `row::action`, the one function that draws a `Button`, draws the shield. The main button sets the shield on a dark disc, since the glyph's own blue is lost on the accent. A disabled button gives the reason on hover (`Button::disabled_by`).
 
 ### Settings
@@ -183,7 +187,7 @@ Closing the window while the hosts file points at ds3-blaze asks whether to rest
 
 ## Command line
 
-`ds3-blaze-cli` uses `clap` derive, so `ds3-blaze-cli --help` and the option errors come from the code. It runs the server (`serve`), sets and removes the hosts entry (`hosts`), applies the network fixes the window offers (`fix`), and runs the checks (`net-check`, `p2p-check`, `reach`) that [network-checks.md](../guides/network-checks.md) describes. `fix` and the commands that change the hosts file need an elevated console. `proxy` and `ea-check` exist only in a build with the feature `research`.
+`ds3-blaze-cli` uses `clap` derive, so `ds3-blaze-cli --help` and the option errors come from the code. It runs the server (`serve`), sets and removes the hosts entry (`hosts`), applies the network fixes the window offers (`fix`), prepares this PC for a start in one run (`prepare`: the program rule, then the hosts entry), and runs the checks (`net-check`, `p2p-check`, `reach`) that [network-checks.md](../guides/network-checks.md) describes. `fix`, `prepare` and the commands that change the hosts file need an elevated console. `proxy` and `ea-check` exist only in a build with the feature `research`.
 
 ## Documentation roles
 
