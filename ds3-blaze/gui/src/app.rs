@@ -5,11 +5,11 @@
 use crate::flow::closing::{self, Closing, Effect};
 use crate::flow::guest::{self, GuestAction, GuestFlow, GuestInput};
 use crate::flow::host::{HostAction, HostFlow, HostInput};
-use crate::flow::start::{Form, StartClick};
+use crate::flow::start::{Form, Mode, StartClick};
 use crate::flow::step::Click;
 use crate::levels::Levels;
 use crate::run;
-use crate::settings::{self, Mode, Settings};
+use crate::settings::{self, Settings};
 use crate::ui as view;
 use crate::ui::frame::Messages;
 use crate::ui::mode::{self, Folds, ModeInput};

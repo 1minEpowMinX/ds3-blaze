@@ -1,8 +1,7 @@
 //! Drawing of the start screen.
 
-use crate::flow::start::{Form, StartClick};
+use crate::flow::start::{Form, Mode, StartClick};
 use crate::flow::step::{BUSY, Button, Click, PROMPT};
-use crate::settings::Mode;
 use crate::ui::copied::{self, COPIED};
 use crate::ui::frame::{self, Messages};
 use crate::ui::row;

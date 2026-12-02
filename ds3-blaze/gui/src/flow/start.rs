@@ -1,11 +1,19 @@
 //! What the start screen holds: the player's name and VPN address, chosen
 //! once for both modes, and what the screen can ask for.
 
-use crate::settings::Mode;
 use ds3_blaze_core::hosts::State;
 use ds3_blaze_core::players::check_nickname;
 use ds3_blaze_core::vpn::Adapter;
+use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
+
+/// Which side of a co-op game this PC takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Host,
+    Guest,
+}
 
 /// What a click on the start screen asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

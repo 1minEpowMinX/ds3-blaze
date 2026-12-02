@@ -1,5 +1,6 @@
 //! The window's settings file, kept beside the executable.
 
+use crate::flow::start::Mode;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io;
@@ -8,14 +9,6 @@ use std::path::{Path, PathBuf};
 
 /// File name of the settings, beside the running executable.
 pub const FILE_NAME: &str = "ds3-blaze.toml";
-
-/// Which side of a co-op game this PC takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    Host,
-    Guest,
-}
 
 /// What the window remembers between runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
