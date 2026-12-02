@@ -5,7 +5,7 @@ use crate::elevate;
 use crate::flow::closing::{self, Answer, Closing, Effect};
 use crate::flow::guest::{self, GuestAction, GuestFlow, GuestInput};
 use crate::flow::host::{HostAction, HostFlow, HostInput};
-use crate::flow::start::{self, Form, StartClick};
+use crate::flow::start::{Form, StartClick};
 use crate::flow::step::{Button, Click, PROMPT};
 use crate::levels::Levels;
 use crate::run;
@@ -470,7 +470,7 @@ impl App {
         }
         let points = hosts::status()
             .as_ref()
-            .is_ok_and(start::points_at_ds3_blaze);
+            .is_ok_and(hosts::State::has_ds3_blaze_entries);
         if self.closing.request(points) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
