@@ -139,7 +139,7 @@ The host's steps are Network, Game, Server and Direct link, the last named after
 
 A mode is a list of steps. Each step owns its state, its sentence and its panel; the rendering only reads them, so the step logic has unit tests without a window.
 
-The crate keeps the two apart by folder. `gui/src/flow` holds the modes' state machines and everything the window shows of them (the banner, the steps, the session, the start screen's form, the closing dialog's state) and never names egui; a test fails if one of its modules does. `gui/src/ui` draws what a flow holds and returns the clicks, changing nothing but the fields it binds. `app.rs` carries the clicks to the flows and the flows' actions to the background work, and owns the I/O: the hosts file, the adapters, the server, the elevated runs.
+The crate keeps the two apart by folder. `gui/src/flow` holds the modes' state machines and everything the window shows of them (the banner, the steps, the session, the start screen's form, the closing dialog's state) and never names egui; a test fails if one of its modules does. `gui/src/ui` draws what a flow holds and returns the clicks, changing nothing but the fields it binds, among them which rows are open. `app.rs` carries the clicks to the flows and the flows' actions to the background work in `run.rs`, and owns the I/O: the hosts file, the adapters, the server, the elevated runs; a test fails if a flow module reads or changes the machine itself.
 
 A debug build fills the screens with made-up states when the variable `preview::VARIABLE` names one of the states `gui/src/preview.rs` defines, so each banner and the session can be looked at without a VPN, an administrator prompt or a second PC.
 
