@@ -2,18 +2,10 @@
 //! once for both modes, and what the screen can ask for.
 
 use crate::settings::Mode;
-use ds3_blaze_core::hosts::{self, State};
+use ds3_blaze_core::hosts::State;
 use ds3_blaze_core::players::check_nickname;
-use ds3_blaze_core::vpn::{self, Adapter};
+use ds3_blaze_core::vpn::Adapter;
 use std::net::Ipv4Addr;
-
-/// Returns whether the hosts file holds ds3-blaze entries.
-pub fn points_at_ds3_blaze(state: &State) -> bool {
-    matches!(
-        state,
-        State::Redirected(_) | State::Overridden { ours: Some(_), .. }
-    )
-}
 
 /// What a click on the start screen asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +22,8 @@ pub struct Form {
     pub name: String,
     /// The VPN address chosen, `None` until one is.
     pub address: Option<Ipv4Addr>,
-    /// The adapters to choose from, as [`vpn::choices`] orders them.
+    /// The adapters to choose from, as [`ds3_blaze_core::vpn::choices`]
+    /// orders them.
     pub adapters: Vec<Adapter>,
     /// The hosts state, or the error of reading the hosts file.
     pub hosts: Result<State, String>,
@@ -42,10 +35,15 @@ pub struct Form {
 }
 
 impl Form {
-    /// Returns a form for `name` with this PC's adapters and hosts state,
-    /// `address` chosen while an adapter holds it and the first address of the
-    /// first adapter otherwise.
-    pub fn read(name: String, address: Option<Ipv4Addr>) -> Form {
+    /// Returns a form for `name` over this PC's `adapters` and `hosts`
+    /// state, `address` chosen while an adapter holds it and the first
+    /// address of the first adapter otherwise.
+    pub fn new(
+        name: String,
+        address: Option<Ipv4Addr>,
+        adapters: Vec<Adapter>,
+        hosts: Result<State, String>,
+    ) -> Form {
         let mut form = Form {
             name,
             address,
@@ -54,16 +52,16 @@ impl Form {
             choosing: false,
             all: false,
         };
-        form.refresh();
+        form.update(adapters, hosts);
         form
     }
 
-    /// Reads the adapters and the hosts state again, keeping the chosen
-    /// address while an adapter still holds it and taking the first address
-    /// otherwise.
-    pub fn refresh(&mut self) {
-        self.adapters = vpn::adapters().map(vpn::choices).unwrap_or_default();
-        self.hosts = hosts::status().map_err(|err| err.to_string());
+    /// Takes the `adapters` and the `hosts` state read again, keeping the
+    /// chosen address while an adapter still holds it and taking the first
+    /// address otherwise.
+    pub fn update(&mut self, adapters: Vec<Adapter>, hosts: Result<State, String>) {
+        self.adapters = adapters;
+        self.hosts = hosts;
         self.settle_address();
     }
 
@@ -123,7 +121,7 @@ impl Form {
     /// start screen are left behind by a server or a connection that ended
     /// without restoring them.
     pub fn offers_restore(&self) -> bool {
-        self.hosts.as_ref().is_ok_and(points_at_ds3_blaze)
+        self.hosts.as_ref().is_ok_and(State::has_ds3_blaze_entries)
     }
 }
 

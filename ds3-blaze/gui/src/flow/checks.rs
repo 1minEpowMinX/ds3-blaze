@@ -1,8 +1,7 @@
 //! Turning check results into what a step shows.
 
-use crate::elevate::Failure;
 use crate::flow::banner;
-use crate::flow::step::{Detail, Status, Step};
+use crate::flow::step::{Detail, Failure, Status, Step, sentence};
 use ds3_blaze_diag::netcheck::{Finding, Fix, Severity};
 use ds3_blaze_diag::reach::{Report, Stage};
 
@@ -37,15 +36,6 @@ pub fn fixes_to_apply(requested: Option<Fix>, offered: Vec<Fix>) -> Vec<Fix> {
 /// Returns `findings` as details.
 pub fn details(findings: &[Finding]) -> Vec<Detail> {
     findings.iter().cloned().map(Detail::Finding).collect()
-}
-
-/// Returns `text` as a sentence: its first letter in upper case.
-pub fn sentence(text: &str) -> String {
-    let mut letters = text.chars();
-    match letters.next() {
-        Some(first) => first.to_uppercase().chain(letters).collect(),
-        None => String::new(),
-    }
 }
 
 /// Puts `findings` at the head of `step`'s details and, unless the step runs
@@ -187,15 +177,6 @@ mod tests {
         assert_eq!(waiting.summary, "1 thing to fix on this PC");
         assert_eq!(waiting.details.len(), 2);
         assert_eq!(crate::flow::step::fixes(&[waiting]), [Fix::GameRule]);
-    }
-
-    #[test]
-    fn a_sentence_starts_with_a_capital() {
-        assert_eq!(
-            sentence("the host sees you as Carver"),
-            "The host sees you as Carver"
-        );
-        assert_eq!(sentence(""), "");
     }
 
     #[test]

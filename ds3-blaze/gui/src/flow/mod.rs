@@ -1,10 +1,12 @@
-//! The modes' state and what the window shows of it, with no drawing: each
-//! flow takes the player's clicks and the background work's results and
-//! returns the work to start, and the ui modules only read what it holds.
+//! The modes' state and what the window shows of it, with no drawing and no
+//! I/O: each flow takes the player's clicks and the background work's
+//! results and returns the work to start, and the ui modules only read what
+//! it holds.
 
 pub mod banner;
 pub mod checks;
 pub mod closing;
+pub mod elevation;
 pub mod guest;
 pub mod host;
 pub mod link;
@@ -16,10 +18,11 @@ pub mod step;
 #[cfg(test)]
 mod tests {
     /// Every flow module's source, by file name.
-    const SOURCES: [(&str, &str); 10] = [
+    const SOURCES: [(&str, &str); 11] = [
         ("banner.rs", include_str!("banner.rs")),
         ("checks.rs", include_str!("checks.rs")),
         ("closing.rs", include_str!("closing.rs")),
+        ("elevation.rs", include_str!("elevation.rs")),
         ("guest.rs", include_str!("guest.rs")),
         ("host.rs", include_str!("host.rs")),
         ("link.rs", include_str!("link.rs")),
@@ -33,6 +36,25 @@ mod tests {
     fn no_flow_module_draws() {
         for (name, source) in SOURCES {
             assert!(!source.contains("egui"), "flow/{name} reaches for egui");
+        }
+    }
+
+    #[test]
+    fn no_flow_module_reads_or_changes_the_machine() {
+        // The window carries out this work through `run` and `app`.
+        const EFFECTS: [&str; 7] = [
+            "hosts::status(",
+            "vpn::adapters(",
+            "netcheck::read(",
+            "run_cli(",
+            "Server::start(",
+            "std::fs",
+            "std::process",
+        ];
+        for (name, source) in SOURCES {
+            for effect in EFFECTS {
+                assert!(!source.contains(effect), "flow/{name} calls {effect}");
+            }
         }
     }
 }

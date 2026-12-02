@@ -1,21 +1,24 @@
-//! The window's state and its drawing: the start screen, then the chosen
-//! mode's steps, with the background work they start.
+//! The window: the start screen, then the chosen mode's steps. It carries
+//! the clicks the ui modules return to the flows, and the flows' actions to
+//! the background work.
 
-use crate::elevate;
-use crate::flow::closing::{self, Answer, Closing, Effect};
+use crate::flow::closing::{self, Closing, Effect};
 use crate::flow::guest::{self, GuestAction, GuestFlow, GuestInput};
 use crate::flow::host::{HostAction, HostFlow, HostInput};
-use crate::flow::start::{self, Form, StartClick};
-use crate::flow::step::{Button, Click};
+use crate::flow::start::{Form, StartClick};
+use crate::flow::step::Click;
 use crate::levels::Levels;
 use crate::run;
 use crate::settings::{self, Mode, Settings};
-use crate::ui::{self as view, banner, row, session, theme};
+use crate::ui as view;
+use crate::ui::frame::Messages;
+use crate::ui::mode::{self, Folds, ModeInput};
 use ds3_blaze_core::event::Event;
 use ds3_blaze_core::hosts;
 use ds3_blaze_core::log;
-use ds3_blaze_core::server::{Config, Ports, Server, ServerHandle};
-use eframe::egui::{self, Margin, RichText, vec2};
+use ds3_blaze_core::server::ServerHandle;
+use ds3_blaze_core::vpn::{self, Adapter};
+use eframe::egui;
 use std::future::Future;
 use std::io;
 use std::net::Ipv4Addr;
@@ -23,12 +26,6 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
-
-/// How often a running countdown is drawn again.
-const TICK: Duration = Duration::from_secs(1);
-
-/// Colour of errors the window shows.
-const ERROR: egui::Color32 = theme::RED;
 
 /// Shortest time between two network checks the window's focus starts.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(10);
@@ -53,36 +50,6 @@ enum Screen {
         flow: Box<HostFlow>,
         folds: Folds,
     },
-}
-
-/// Which parts of a mode's setup card the player opened.
-///
-/// A mode's screen holds its own, so nothing opened in one mode stays open
-/// in the other; starting, connecting and stopping close them all.
-#[derive(Default)]
-struct Folds {
-    /// Whether each step's row is open, by position.
-    rows: Vec<bool>,
-    /// Whether the folded "Setup done" line is open; it folds again once a
-    /// step needs attention.
-    setup: bool,
-}
-
-impl Folds {
-    /// Returns the folds of `rows` steps, all closed.
-    fn closed(rows: usize) -> Folds {
-        Folds {
-            rows: vec![false; rows],
-            setup: false,
-        }
-    }
-}
-
-/// What the player did on a mode's screen during a frame.
-#[derive(Default)]
-struct ModeInput {
-    click: Option<Click>,
-    back: bool,
 }
 
 /// Result of work the window started in the background.
@@ -137,7 +104,7 @@ impl App {
     pub fn new() -> io::Result<App> {
         let settings_path = settings::path();
         let settings = Settings::load(&settings_path);
-        let form = Form::read(settings.name.clone(), settings.own);
+        let form = start_form(&settings);
         let (done_sender, done) = mpsc::channel();
         let app = App {
             settings,
@@ -245,7 +212,7 @@ impl App {
         self.message = None;
         self.message_command = None;
         let send = self.sink(ctx, Done::Restored);
-        self.spawn(async move { send(elevate::run_cli(elevate::hosts_args(None)).await) });
+        self.spawn(async move { send(run::restore_hosts().await) });
     }
 
     /// Carries out the guest's `actions`.
@@ -263,20 +230,7 @@ impl App {
             match action {
                 HostAction::StartServer { advertise, roster } => {
                     let send = self.sink(ctx, Done::ServerStarted);
-                    self.spawn(async move {
-                        send(
-                            Server::start(Config {
-                                // Strangers on this PC's other networks find
-                                // nothing; the host's own redirector lookup
-                                // still reaches loopback (see `Config::bind`).
-                                bind: advertise,
-                                advertise,
-                                ports: Ports::default(),
-                                players: roster,
-                            })
-                            .await,
-                        )
-                    });
+                    self.spawn(async move { send(run::start_server(advertise, roster).await) });
                 }
                 HostAction::Rename(ip, name) => {
                     if let Some(server) = &self.server {
@@ -303,11 +257,9 @@ impl App {
                         server.stop();
                     }
                     let send = self.sink(ctx, Done::Host);
-                    self.spawn(async move {
-                        send(HostInput::Elevated(
-                            elevate::run_cli(elevate::hosts_args(None)).await,
-                        ))
-                    });
+                    self.spawn(
+                        async move { send(HostInput::Elevated(run::restore_hosts().await)) },
+                    );
                 }
                 action => {
                     let send = self.sink(ctx, Done::Host);
@@ -407,7 +359,7 @@ impl App {
     fn restored(&mut self, ctx: &egui::Context, result: io::Result<()>) {
         self.busy = false;
         if let Screen::Start(form) = &mut self.screen {
-            form.refresh();
+            read_again(form);
         }
         let restored = closing::restored(&result, &hosts::status());
         self.message = restored.message;
@@ -470,40 +422,18 @@ impl App {
         }
         let points = hosts::status()
             .as_ref()
-            .is_ok_and(start::points_at_ds3_blaze);
+            .is_ok_and(hosts::State::has_ds3_blaze_entries);
         if self.closing.request(points) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
     }
 
-    /// Draws the closing dialog while it asks, with restoring as the default
-    /// that Enter picks.
+    /// Shows the closing dialog while it asks and carries out the answer.
     fn closing_dialog(&mut self, ctx: &egui::Context) {
         if self.closing != Closing::Asking {
             return;
         }
-        let mut answer = None;
-        egui::Modal::new(egui::Id::unique("closing")).show(ctx, |ui| {
-            ui.label("The hosts file still sends the game to ds3-blaze.");
-            ui.label("Restore the EA servers before closing?");
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let default = ui.button(RichText::new("Restore and close").strong());
-                default.request_focus();
-                if default.clicked() || ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                    answer = Some(Answer::Restore);
-                }
-                if ui.button("Close without restoring").clicked() {
-                    answer = Some(Answer::Close);
-                }
-                if ui.button("Cancel").clicked()
-                    || ui.input(|input| input.key_pressed(egui::Key::Escape))
-                {
-                    answer = Some(Answer::Stay);
-                }
-            });
-        });
-        match answer.and_then(|answer| self.closing.answer(answer)) {
+        match view::closing::show(ctx).and_then(|answer| self.closing.answer(answer)) {
             Some(Effect::RestoreHosts) => {
                 // The server stops before the hosts file stops pointing at it.
                 self.server = None;
@@ -595,163 +525,27 @@ impl App {
         self.save();
         self.run_guest(ctx, actions);
     }
-
-    /// Draws the current mode's screen and returns what the player did.
-    fn mode_screen(&mut self, ui: &mut egui::Ui) -> ModeInput {
-        let mut input = ModeInput::default();
-        let errors = [&self.message, &self.save_error];
-        let command = self.message_command.as_deref();
-        match &mut self.screen {
-            Screen::Start(_) => {}
-            Screen::Guest {
-                flow,
-                host,
-                refused,
-                folds,
-                ..
-            } => {
-                let busy = flow.busy();
-                input.back = header(ui, &flow.title(), flow.stay());
-                let exit = footer(ui, &flow.exit(), errors, command);
-                if busy {
-                    ui.ctx().request_repaint_after(TICK);
-                }
-                central(ui, |ui| {
-                    let mut enter = false;
-                    let banner = banner::show(ui, &flow.banner(), |ui| {
-                        let field = egui::TextEdit::singleline(host)
-                            .hint_text("26.0.0.1")
-                            .margin(vec2(10.0, 7.0))
-                            .desired_width(260.0);
-                        let field = ui.add_enabled(!busy, field);
-                        enter = field.lost_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                        if let Some(refused) = refused.as_deref() {
-                            ui.label(RichText::new(refused).color(ERROR));
-                        }
-                    });
-                    theme::section(ui, "Setup");
-                    let done = flow.setup_done();
-                    folds.setup &= done;
-                    let rows =
-                        row::setup(ui, flow.steps(), &mut folds.rows, done, &mut folds.setup);
-                    input.click = exit.or(banner).or(rows);
-                    if enter && !busy {
-                        input.click = Some(Click::Connect);
-                    }
-                });
-            }
-            Screen::Host { flow, folds } => {
-                input.back = header(ui, &flow.title(), flow.stay());
-                let exit = footer(ui, &flow.exit(), errors, command);
-                if flow.busy() {
-                    ui.ctx().request_repaint_after(TICK);
-                }
-                central(ui, |ui| {
-                    let banner = banner::show(ui, &flow.banner(), |_| {});
-                    theme::section(ui, "Setup");
-                    let done = flow.setup_done();
-                    folds.setup &= done;
-                    let rows =
-                        row::setup(ui, flow.steps(), &mut folds.rows, done, &mut folds.setup);
-                    let session = flow.session().and_then(|view| session::show(ui, &view));
-                    input.click = exit.or(banner).or(rows).or(session);
-                });
-            }
-        }
-        input
-    }
 }
 
-/// Draws the header of a mode's screen: Back as an arrow, then `title`;
-/// returns whether Back was pressed. `stay` disables Back and says why.
-fn header(ui: &mut egui::Ui, title: &str, stay: Option<&'static str>) -> bool {
-    let mut back = false;
-    egui::Panel::top("header")
-        .frame(
-            egui::Frame::new()
-                .fill(theme::BACKGROUND)
-                .inner_margin(Margin {
-                    left: 16,
-                    right: 16,
-                    top: 14,
-                    bottom: 12,
-                }),
-        )
-        .show(ui, |ui| {
-            theme::column(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let arrow = egui::Button::new(RichText::new("←").size(20.0))
-                        .frame(false)
-                        .min_size(vec2(30.0, 30.0));
-                    let response = ui.add_enabled(stay.is_none(), arrow);
-                    let response = match stay {
-                        Some(reason) => response.on_disabled_hover_text(reason),
-                        None => response.on_hover_text("Back"),
-                    };
-                    back = response.clicked();
-                    ui.add_space(2.0);
-                    ui.label(RichText::new(title).heading().color(theme::STRONG));
-                });
-            });
-        });
-    back
+/// Returns this PC's adapters, as [`vpn::choices`] orders them, and its hosts
+/// state or the error of reading it.
+fn read_pc() -> (Vec<Adapter>, Result<hosts::State, String>) {
+    let adapters = vpn::adapters().map(vpn::choices).unwrap_or_default();
+    let hosts = hosts::status().map_err(|err| err.to_string());
+    (adapters, hosts)
 }
 
-/// Draws the footer of a mode's screen with the `errors` the window has to
-/// show above it, followed by `command`, and the `exit` button at the right,
-/// and returns the click the button gave.
-fn footer(
-    ui: &mut egui::Ui,
-    exit: &Button,
-    errors: [&Option<String>; 2],
-    command: Option<&str>,
-) -> Option<Click> {
-    let mut click = None;
-    egui::Panel::bottom("footer")
-        .frame(
-            egui::Frame::new()
-                .fill(theme::BACKGROUND)
-                .inner_margin(Margin::symmetric(16, 12)),
-        )
-        .show(ui, |ui| {
-            theme::column(ui, |ui| {
-                for error in errors.into_iter().flatten() {
-                    ui.label(RichText::new(error).color(ERROR));
-                }
-                if let Some(command) = command {
-                    row::command(ui, command);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if row::action(ui, exit, 32.0) {
-                        click = Some(exit.click.clone());
-                    }
-                });
-            });
-        });
-    click
+/// Returns the start screen's form for the name and address in `settings`,
+/// over what [`read_pc`] reads.
+fn start_form(settings: &Settings) -> Form {
+    let (adapters, hosts) = read_pc();
+    Form::new(settings.name.clone(), settings.own, adapters, hosts)
 }
 
-/// Draws `add` in the middle of the window, in the centred column and
-/// scrolled when it is taller than the window.
-fn central(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    egui::CentralPanel::default()
-        .frame(
-            egui::Frame::new()
-                .fill(theme::BACKGROUND)
-                .inner_margin(Margin::symmetric(16, 0)),
-        )
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    theme::column(ui, |ui| {
-                        ui.add_space(16.0);
-                        add(ui);
-                        ui.add_space(20.0);
-                    });
-                });
-        });
+/// Has `form` take what [`read_pc`] reads again.
+fn read_again(form: &mut Form) {
+    let (adapters, hosts) = read_pc();
+    form.update(adapters, hosts);
 }
 
 impl eframe::App for App {
@@ -771,46 +565,35 @@ impl eframe::App for App {
         }
         self.refresh_on_focus(&ctx);
         self.hold_close(&ctx);
-        let mut start_click = None;
-        let mut mode = ModeInput::default();
-        let busy = self.busy;
-        if let Screen::Start(form) = &mut self.screen {
-            egui::Panel::bottom("about")
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme::BACKGROUND)
-                        .inner_margin(Margin::symmetric(16, 12)),
-                )
-                .show_separator_line(false)
-                .resizable(false)
-                .show(ui, |ui| theme::column(ui, view::start::about));
-            central(ui, |ui| {
-                start_click = view::start::show(form, ui, busy)
+        let messages = Messages {
+            errors: [self.message.as_deref(), self.save_error.as_deref()],
+            command: self.message_command.as_deref(),
+        };
+        let (start_click, mode) = match &mut self.screen {
+            Screen::Start(form) => {
+                let click = view::start::screen(ui, form, self.busy, messages)
                     .map(|click| (click, form.name.clone(), form.address));
-                if busy {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(guest::PROMPT);
-                    });
-                }
-                for error in [&self.message, &self.save_error].into_iter().flatten() {
-                    ui.label(RichText::new(error).color(ERROR));
-                }
-                if let Some(command) = &self.message_command {
-                    row::command(ui, command);
-                }
-            });
-        } else {
-            mode = self.mode_screen(ui);
-        }
+                (click, ModeInput::default())
+            }
+            Screen::Guest {
+                flow,
+                host,
+                refused,
+                folds,
+                ..
+            } => (
+                None,
+                mode::guest(ui, flow, host, refused.as_deref(), folds, messages),
+            ),
+            Screen::Host { flow, folds } => (None, mode::host(ui, flow, folds, messages)),
+        };
         self.closing_dialog(&ctx);
         match start_click {
             Some((StartClick::Mode(mode), name, Some(own))) => self.choose(mode, name, own),
             Some((StartClick::RestoreHosts, ..)) => self.restore_hosts(&ctx),
             Some((StartClick::ReadAdapters, ..)) => {
                 if let Screen::Start(form) = &mut self.screen {
-                    form.refresh();
+                    read_again(form);
                 }
             }
             _ => {}
@@ -851,7 +634,7 @@ impl eframe::App for App {
             None => {}
         }
         if mode.back {
-            self.screen = Screen::Start(Form::read(self.settings.name.clone(), self.settings.own));
+            self.screen = Screen::Start(start_form(&self.settings));
         }
     }
 }

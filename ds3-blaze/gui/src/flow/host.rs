@@ -1,14 +1,13 @@
 //! The host's steps: this PC's network, the hosts entry, the server and the
 //! direct link to the guest; and the session the server's state makes up.
 
-use crate::elevate::Failure;
 use crate::flow::banner::{self, Banner, Tone};
 use crate::flow::checks::{self, Purpose};
-use crate::flow::guest::PROMPT;
+use crate::flow::elevation::{Elevation, Next};
 use crate::flow::link::Link;
 use crate::flow::network::Network;
 use crate::flow::session::{self, PlayerRow, SessionView};
-use crate::flow::step::{self, BUSY, Button, Click, Detail, NOTHING_TO_UNDO, Status, Step};
+use crate::flow::step::{self, BUSY, Button, Click, Detail, NOTHING_TO_UNDO, PROMPT, Status, Step};
 use crate::levels::Levels;
 use ds3_blaze_core::hosts::{self, State};
 use ds3_blaze_core::players::{Roster, check_nickname};
@@ -138,17 +137,6 @@ pub enum HostAction {
     StopAndRestore,
 }
 
-/// Which elevated command line run is awaited.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Elevation {
-    /// `prepare`, with the program rule when `rule` holds.
-    Prepare {
-        rule: bool,
-    },
-    Fix,
-    Restore,
-}
-
 /// The host's steps and what they wait for.
 pub struct HostFlow {
     own: Ipv4Addr,
@@ -162,8 +150,6 @@ pub struct HostFlow {
     /// What the network check found on this PC.
     local: Vec<Finding>,
     route: Vec<Finding>,
-    /// The error of applying the last fix.
-    fix_error: Option<Failure>,
     link: Link,
     other_vpn: Vec<String>,
     /// Whether the last network check found a VPN adapter holding `own`.
@@ -174,16 +160,9 @@ pub struct HostFlow {
     /// network check; Windows may then have asked to let the window through
     /// the firewall.
     opened_port: bool,
-    elevation: Option<Elevation>,
-    elevation_error: Option<Failure>,
+    elevation: Elevation,
     /// Whether "Start server" runs its chain of steps.
     starting: bool,
-    /// Whether the hosts entry was written during this start.
-    wrote_hosts: bool,
-    /// Whether this start asked to set the program rule.
-    prepared: bool,
-    /// Whether the next hosts state is read after restoring the EA servers.
-    restoring: bool,
     /// The running server's ports, `None` while no server runs.
     ports: Option<Ports>,
     snapshot: Snapshot,
@@ -207,18 +186,13 @@ impl HostFlow {
             guest: None,
             local: Vec::new(),
             route: Vec::new(),
-            fix_error: None,
             link: Link::default(),
             other_vpn: Vec::new(),
             vpn: false,
             purpose: Purpose::Steps,
             opened_port: false,
-            elevation: None,
-            elevation_error: None,
+            elevation: Elevation::default(),
             starting: false,
-            wrote_hosts: false,
-            prepared: false,
-            restoring: false,
             ports: None,
             snapshot: Snapshot::default(),
             log: VecDeque::new(),
@@ -243,7 +217,7 @@ impl HostFlow {
         self.guest = None;
         self.local.clear();
         self.route.clear();
-        self.fix_error = None;
+        self.elevation.clear_fix_error();
         self.link = Link::default();
         self.purpose = Purpose::Steps;
         self.opened_port = false;
@@ -480,7 +454,7 @@ impl HostFlow {
     /// Returns whether a step runs or an elevated run is awaited.
     pub fn busy(&self) -> bool {
         self.starting
-            || self.elevation.is_some()
+            || self.elevation.awaited()
             || self.steps.iter().any(|step| step.status == Status::Running)
     }
 
@@ -561,9 +535,7 @@ impl HostFlow {
                     self.steps[index] = Step::new(waiting);
                 }
                 self.starting = true;
-                self.wrote_hosts = false;
-                self.prepared = false;
-                self.elevation_error = None;
+                self.elevation.begin();
                 self.check_network()
             }
             Click::CheckAgain => match self.guest {
@@ -573,7 +545,7 @@ impl HostFlow {
             Click::Fix(fix) => self.verify_fixes(Some(fix)),
             Click::FixAll => self.verify_fixes(None),
             Click::RestoreHosts => {
-                self.elevation = Some(Elevation::Restore);
+                self.elevation.restore();
                 self.ports = None;
                 self.steps[SERVER] = Step::new(WAITING[SERVER]);
                 let hosts = &mut self.steps[HOSTS];
@@ -677,14 +649,14 @@ impl HostFlow {
             Err(err) => format!("the hosts file cannot be read: {err}"),
         };
         // Read before `step` below shadows the module.
-        let rule = step::program_rule(&self.steps).filter(|_| !self.prepared);
+        let rule = step::program_rule(&self.steps).filter(|_| !self.elevation.prepared());
         let step = &mut self.steps[HOSTS];
         step.details = vec![
             Detail::Text(text.clone()),
             Detail::Text(format!("backup: {}", hosts::backup_path().display())),
         ];
-        if std::mem::take(&mut self.restoring) {
-            let error = self.elevation_error.take();
+        if self.elevation.take_restoring() {
+            let error = self.elevation.take_error();
             if matches!(state, Ok(State::EaServers)) {
                 self.reset(now);
                 return Vec::new();
@@ -722,14 +694,13 @@ impl HostFlow {
             Ok(State::Redirected(address)) if address == Ipv4Addr::LOCALHOST => {
                 self.prepare(None, rule)
             }
-            _ if !self.wrote_hosts => {
-                self.wrote_hosts = true;
+            _ if self.elevation.first_hosts_write() => {
                 self.prepare(Some(Ipv4Addr::LOCALHOST), rule)
             }
             _ => {
                 self.starting = false;
                 step.status = Status::Failed;
-                checks::show_failure(step, self.elevation_error.take(), text);
+                checks::show_failure(step, self.elevation.take_error(), text);
                 Vec::new()
             }
         }
@@ -738,9 +709,7 @@ impl HostFlow {
     /// Returns the elevated run that prepares this PC: the program rule for
     /// `program` and the hosts entry for `hosts`, each when given.
     fn prepare(&mut self, hosts: Option<Ipv4Addr>, program: Option<PathBuf>) -> Vec<HostAction> {
-        let rule = program.is_some();
-        self.prepared |= rule;
-        self.elevation = Some(Elevation::Prepare { rule });
+        self.elevation.prepare(program.is_some());
         let step = &mut self.steps[HOSTS];
         step.status = Status::Running;
         step.summary = PROMPT.into();
@@ -748,32 +717,14 @@ impl HostFlow {
     }
 
     fn elevated(&mut self, result: io::Result<()>, now: Instant) -> Vec<HostAction> {
-        // A declined prompt changes nothing, while a run that failed may
-        // have applied some of several fixes.
-        let declined = matches!(&result, Err(err) if err.kind() == io::ErrorKind::PermissionDenied);
-        self.elevation_error = result.err().as_ref().map(Failure::from);
-        match self.elevation.take() {
-            Some(Elevation::Prepare { rule }) if rule && !declined => {
-                // The rule's outcome shows in the findings; a run that failed
-                // in part shows its command beside them.
-                self.fix_error = self.elevation_error.clone();
-                self.check_network()
+        match self.elevation.ended(result) {
+            Next::CheckNetwork => self.check_network(),
+            Next::ReadHosts | Next::Restored => vec![HostAction::ReadHosts],
+            Next::DrawLink => {
+                self.draw_link(now);
+                Vec::new()
             }
-            Some(Elevation::Prepare { .. }) => vec![HostAction::ReadHosts],
-            Some(Elevation::Fix) => {
-                self.fix_error = self.elevation_error.take();
-                if declined {
-                    self.draw_link(now);
-                    Vec::new()
-                } else {
-                    self.check_network()
-                }
-            }
-            Some(Elevation::Restore) => {
-                self.restoring = true;
-                vec![HostAction::ReadHosts]
-            }
-            None => Vec::new(),
+            Next::Nothing => Vec::new(),
         }
     }
 
@@ -822,7 +773,7 @@ impl HostFlow {
         match checks::first_failure(reports) {
             Some(failed) => {
                 step.status = Status::Failed;
-                step.summary = checks::sentence(&checks::report_finding(failed).text);
+                step.summary = step::sentence(&checks::report_finding(failed).text);
             }
             None => {
                 step.status = Status::Ok;
@@ -865,8 +816,7 @@ impl HostFlow {
         if fixes.is_empty() {
             return Vec::new();
         }
-        self.elevation = Some(Elevation::Fix);
-        self.fix_error = None;
+        self.elevation.fix();
         vec![HostAction::ApplyFixes(fixes)]
     }
 
@@ -912,7 +862,7 @@ impl HostFlow {
             step.details
                 .insert(0, Detail::Text(format!("{name} at {guest}")));
         }
-        if let Some(error) = &self.fix_error {
+        if let Some(error) = self.elevation.fix_error() {
             step.details
                 .extend(Detail::failure(Some("the fix failed: "), error));
         }

@@ -2,9 +2,7 @@
 //! ds3-blaze: the close waits until the player says whether to restore the
 //! EA servers first, and until that restore ends.
 
-use crate::elevate::Failure;
-use crate::flow::checks;
-use crate::flow::start::points_at_ds3_blaze;
+use crate::flow::step::{self, Failure};
 use ds3_blaze_core::hosts::State;
 use std::io;
 
@@ -102,10 +100,10 @@ impl Closing {
 /// Returns what a restore that ended with `result` left behind, `state`
 /// being the hosts file read after it; the result alone is not trusted.
 pub fn restored(result: &io::Result<()>, state: &io::Result<State>) -> Restored {
-    let still = state.as_ref().is_ok_and(points_at_ds3_blaze);
+    let still = state.as_ref().is_ok_and(State::has_ds3_blaze_entries);
     let failure = result.as_ref().err().map(Failure::from);
     let message = match (&failure, state) {
-        (Some(failure), _) => Some(checks::sentence(&failure.text)),
+        (Some(failure), _) => Some(step::sentence(&failure.text)),
         (None, Ok(state)) if still => Some(format!("The EA servers were not restored: {state}")),
         (None, Err(err)) => Some(format!("The hosts file cannot be read: {err}")),
         (None, Ok(_)) => None,

@@ -59,6 +59,17 @@ pub enum State {
     Broken(Problem),
 }
 
+impl State {
+    /// Returns whether the file holds ds3-blaze entries, whether or not an
+    /// entry outside them overrides them.
+    pub fn has_ds3_blaze_entries(&self) -> bool {
+        matches!(
+            self,
+            Self::Redirected(_) | Self::Overridden { ours: Some(_), .. }
+        )
+    }
+}
+
 impl fmt::Display for State {
     /// Writes what the state means for the game, and for an entry that
     /// overrides ds3-blaze's, which line of [`path`] to remove.
@@ -668,6 +679,18 @@ mod tests {
                 ours: None
             }
         );
+    }
+
+    #[test]
+    fn ds3_blaze_entries_count_even_when_overridden() {
+        let overridden = |ours| State::Overridden {
+            entry: foreign_on_line(1),
+            ours,
+        };
+        assert!(State::Redirected(HOST).has_ds3_blaze_entries());
+        assert!(overridden(Some(HOST)).has_ds3_blaze_entries());
+        assert!(!overridden(None).has_ds3_blaze_entries());
+        assert!(!State::EaServers.has_ds3_blaze_entries());
     }
 
     #[test]

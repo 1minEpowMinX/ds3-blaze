@@ -1,9 +1,10 @@
 //! Drawing of the start screen.
 
 use crate::flow::start::{Form, StartClick};
-use crate::flow::step::{BUSY, Button, Click};
+use crate::flow::step::{BUSY, Button, Click, PROMPT};
 use crate::settings::Mode;
 use crate::ui::copied::{self, COPIED};
+use crate::ui::frame::{self, Messages};
 use crate::ui::row;
 use crate::ui::theme::{self, ACCENT, ORANGE, RED, STRONG, TEXT, WEAK};
 use eframe::egui::{
@@ -11,9 +12,42 @@ use eframe::egui::{
     pos2, vec2,
 };
 
+/// Draws the start screen and returns what a click asked for: `form` in the
+/// middle, a spinner while `busy` and the window's `messages` under it, and
+/// the about line at the foot.
+pub fn screen(
+    ui: &mut egui::Ui,
+    form: &mut Form,
+    busy: bool,
+    messages: Messages,
+) -> Option<StartClick> {
+    egui::Panel::bottom("about")
+        .frame(
+            egui::Frame::new()
+                .fill(theme::BACKGROUND)
+                .inner_margin(Margin::symmetric(16, 12)),
+        )
+        .show_separator_line(false)
+        .resizable(false)
+        .show(ui, |ui| theme::column(ui, about));
+    let mut click = None;
+    frame::central(ui, |ui| {
+        click = show(form, ui, busy);
+        if busy {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(PROMPT);
+            });
+        }
+        frame::messages(ui, messages);
+    });
+    click
+}
+
 /// Draws `form` and returns what a click asked for; `busy` disables
 /// "Restore EA servers" while a restore runs.
-pub fn show(form: &mut Form, ui: &mut egui::Ui, busy: bool) -> Option<StartClick> {
+fn show(form: &mut Form, ui: &mut egui::Ui, busy: bool) -> Option<StartClick> {
     let mut click = None;
     ui.add_space(24.0);
     ui.label(RichText::new("ds3-blaze").size(30.0).color(STRONG));
@@ -95,7 +129,7 @@ pub fn show(form: &mut Form, ui: &mut egui::Ui, busy: bool) -> Option<StartClick
 
 /// Draws the version and the commit the window was built from, with a link
 /// to the source code; a click on the commit copies its full hash.
-pub fn about(ui: &mut egui::Ui) {
+fn about(ui: &mut egui::Ui) {
     let url = env!("CARGO_PKG_REPOSITORY");
     egui::Sides::new().show(
         ui,
