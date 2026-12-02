@@ -1,7 +1,7 @@
 //! What the host's session shows while the server runs: the room, the
 //! players and the server's recent log lines.
 
-use crate::levels::Levels;
+use ds3_blaze_core::levels::Levels;
 use ds3_blaze_core::snapshot::{Checkpoint, RoomState};
 use std::net::Ipv4Addr;
 

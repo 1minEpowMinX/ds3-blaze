@@ -165,7 +165,7 @@ The window does not block the game from starting during a check. A passing run e
 
 A refused address has no name to change; Rename comes once it is let in.
 
-The two numbers of `GAME_CHECKPOINT` are the game's internal ones and match no chapter the game shows, so the Progress tile names the checkpoint instead. The names come from the level list in the host's installed game (`gui/src/levels.rs`, see "Progress" in [protocol.md](../research/protocol.md)), read as the host's screen opens, so the repository carries no copy of the game's data. The names are the technical ones of the game's files, with spaces for underscores so a long one wraps between words. Without an installed game that the registry names, the tile shows the numbers and the session log says why.
+The two numbers of `GAME_CHECKPOINT` are the game's internal ones and match no chapter the game shows, so the Progress tile names the checkpoint instead. The names come from the level list in the host's installed game (`core/src/levels.rs`, see "Progress" in [protocol.md](../research/protocol.md)), read as the host's screen opens, so the repository carries no copy of the game's data. The names are the technical ones of the game's files, with spaces for underscores so a long one wraps between words. Without an installed game that the registry names, the tile shows the numbers and the session log says why.
 
 ### Elevation
 

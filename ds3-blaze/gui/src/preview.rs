@@ -7,8 +7,8 @@ use crate::flow::host::{HostFlow, HostInput};
 use crate::flow::network::Network;
 use crate::flow::start::Form;
 use crate::flow::step::Click;
-use crate::levels::Levels;
 use ds3_blaze_core::hosts::State;
+use ds3_blaze_core::levels::Levels;
 use ds3_blaze_core::players::Roster;
 use ds3_blaze_core::server::Ports;
 use ds3_blaze_core::snapshot::{
