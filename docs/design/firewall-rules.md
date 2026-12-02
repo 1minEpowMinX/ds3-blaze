@@ -8,7 +8,7 @@ Windows adds rules of its own for a program that opens a port while no rule name
 
 | | The rule `fix` adds | The rules Windows adds |
 |---|---|---|
-| Display name | `fix::rule_name` | the file's description, `ds3-blaze` |
+| Display name | `Fix::rule_name` | the file's description, `ds3-blaze` |
 | Internal name | a GUID | `TCP Query User{GUID}<path>`, `UDP Query User{GUID}<path>` |
 | Remote addresses | `netcheck::admitted_remote` | any |
 | Profiles | all | the ones ticked in the prompt |
@@ -18,7 +18,7 @@ Left alone, those rules undo the narrowing to `admitted_remote` at the first sta
 
 ## The rule
 
-For the running copy's executable the window keeps one rule: the name `fix::rule_name` gives it, the program's full path, any protocol, every profile, remote addresses `admitted_remote`. It serves the host's server and the direct link check on both sides. The game rule (`Fix::GameRule`) names no program, so it is not tied to a copy and stays as it is.
+For the running copy's executable the window keeps one rule: the name `Fix::rule_name` gives it, the program's full path, any protocol, every profile, remote addresses `admitted_remote`. It serves the host's server and the direct link check on both sides. The game rule (`Fix::GameRule`) names no program, so it is not tied to a copy and stays as it is.
 
 ## Owned rules
 

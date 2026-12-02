@@ -7,12 +7,13 @@ use crate::flow::host::{HostFlow, HostInput};
 use crate::flow::network::Network;
 use crate::flow::start::Form;
 use crate::flow::step::Click;
-use crate::levels::Levels;
-use ds3_blaze_core::game::SetupReason;
 use ds3_blaze_core::hosts::State;
+use ds3_blaze_core::levels::Levels;
 use ds3_blaze_core::players::Roster;
 use ds3_blaze_core::server::Ports;
-use ds3_blaze_core::snapshot::{Checkpoint, Member, Room, RoomState, Session, Snapshot};
+use ds3_blaze_core::snapshot::{
+    Checkpoint, Member, Room, RoomState, Session, SetupReason, Snapshot,
+};
 use ds3_blaze_core::vpn::Adapter;
 use ds3_blaze_diag::netcheck::{Finding, Fix, Severity};
 use ds3_blaze_diag::p2p::Outcome;

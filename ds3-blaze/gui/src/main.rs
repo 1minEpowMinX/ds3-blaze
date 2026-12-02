@@ -8,7 +8,6 @@ mod app;
 mod elevate;
 mod flow;
 mod icon;
-mod levels;
 #[cfg(debug_assertions)]
 mod preview;
 mod run;

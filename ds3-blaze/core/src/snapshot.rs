@@ -1,6 +1,5 @@
 //! State of a running server at one moment, as a window shows it.
 
-use crate::game::SetupReason;
 use crate::players::Roster;
 use std::net::Ipv4Addr;
 
@@ -56,6 +55,17 @@ pub enum RoomState {
     InGame,
     /// A state value this server does not name.
     Other(u8),
+}
+
+/// How a member came to receive `GameSetup` (`REAS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupReason {
+    /// The member created the game.
+    Create,
+    /// The member joined with `joinGame`.
+    Join,
+    /// Matchmaking session `session_id` placed the member in the game.
+    Matchmaking { session_id: u32 },
 }
 
 /// One member of a game.

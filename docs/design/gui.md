@@ -57,7 +57,7 @@ The route part sees only routing. A VPN client that drops traffic with filters w
 
 Every text about another VPN adapter is conditional ("while its VPN is connected"), because many VPN clients keep their adapter up, with its address, while disconnected. Windows reports the adapter, not the tunnel, so the window cannot tell whether that VPN is on.
 
-`Fix` names an action the window offers as a button, carrying what the action needs. The firewall rules are named by `fix::rule_name` after one pattern, and a fix replaces a rule of its own name, so running it twice leaves one rule. The command line's `fix` command carries each one out, and the window starts that command elevated. After a fix the window runs the local part again, and the new findings show whether it worked. A failed run counts too, since `fix several` may have applied some of its fixes before one failed.
+`Fix` names an action the window offers as a button, carrying what the action needs. The firewall rules are named by `Fix::rule_name` after one pattern, and a fix replaces a rule of its own name, so running it twice leaves one rule. The command line's `fix` command carries each one out, and the window starts that command elevated. After a fix the window runs the local part again, and the new findings show whether it worked. A failed run counts too, since `fix several` may have applied some of its fixes before one failed.
 
 The rules for ds3-blaze's executables follow one model, one rule per copy, which `Fix::ProgramRule` sets. [firewall-rules.md](firewall-rules.md) records why, and how the window tells its rules from the ones Windows's prompt and the player add.
 
@@ -165,7 +165,7 @@ The window does not block the game from starting during a check. A passing run e
 
 A refused address has no name to change; Rename comes once it is let in.
 
-The two numbers of `GAME_CHECKPOINT` are the game's internal ones and match no chapter the game shows, so the Progress tile names the checkpoint instead. The names come from the level list in the host's installed game (`gui/src/levels.rs`, see "Progress" in [protocol.md](../research/protocol.md)), read as the host's screen opens, so the repository carries no copy of the game's data. The names are the technical ones of the game's files, with spaces for underscores so a long one wraps between words. Without an installed game that the registry names, the tile shows the numbers and the session log says why.
+The two numbers of `GAME_CHECKPOINT` are the game's internal ones and match no chapter the game shows, so the Progress tile names the checkpoint instead. The names come from the level list in the host's installed game (`core/src/levels.rs`, see "Progress" in [protocol.md](../research/protocol.md)), read as the host's screen opens, so the repository carries no copy of the game's data. The names are the technical ones of the game's files, with spaces for underscores so a long one wraps between words. Without an installed game that the registry names, the tile shows the numbers and the session log says why.
 
 ### Elevation
 

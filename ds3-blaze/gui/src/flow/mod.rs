@@ -42,12 +42,13 @@ mod tests {
     #[test]
     fn no_flow_module_reads_or_changes_the_machine() {
         // The window carries out this work through `run` and `app`.
-        const EFFECTS: [&str; 7] = [
+        const EFFECTS: [&str; 8] = [
             "hosts::status(",
             "vpn::adapters(",
             "netcheck::read(",
             "run_cli(",
             "Server::start(",
+            "Levels::installed(",
             "std::fs",
             "std::process",
         ];

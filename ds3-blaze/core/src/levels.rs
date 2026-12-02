@@ -1,12 +1,11 @@
 //! The game's list of levels and their restore points, read from an archive of
 //! its install folder.
 
-use crate::win32::wide;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
@@ -149,6 +148,11 @@ fn big_endian(bytes: &[u8]) -> u32 {
 /// Returns an error saying why a file's content is refused.
 fn invalid(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+/// Returns `text` as a NUL-terminated UTF-16 string.
+fn wide(text: &OsStr) -> Vec<u16> {
+    text.encode_wide().chain([0]).collect()
 }
 
 /// Returns the folder the registry says the game is installed in.

@@ -9,7 +9,7 @@
 use crate::components::{game_manager as gm, user_sessions as us};
 use crate::fire::Frame;
 use crate::models::{self, NetData, Player};
-use crate::snapshot::{self, Checkpoint, RoomState};
+use crate::snapshot::{self, Checkpoint, RoomState, SetupReason};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tdf::prelude::{
@@ -204,17 +204,6 @@ struct User {
     player: Player,
     net: NetData,
     tx: UnboundedSender<Frame>,
-}
-
-/// How a member came to receive `GameSetup` (`REAS`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SetupReason {
-    /// The member created the game.
-    Create,
-    /// The member joined with `joinGame`.
-    Join,
-    /// Matchmaking session `session_id` placed the member in the game.
-    Matchmaking { session_id: u32 },
 }
 
 /// A member of a game and the channel its connection's frames go out on.
