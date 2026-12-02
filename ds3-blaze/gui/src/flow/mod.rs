@@ -1,6 +1,7 @@
-//! The modes' state and what the window shows of it, with no drawing: each
-//! flow takes the player's clicks and the background work's results and
-//! returns the work to start, and the ui modules only read what it holds.
+//! The modes' state and what the window shows of it, with no drawing and no
+//! I/O: each flow takes the player's clicks and the background work's
+//! results and returns the work to start, and the ui modules only read what
+//! it holds.
 
 pub mod banner;
 pub mod checks;
@@ -33,6 +34,25 @@ mod tests {
     fn no_flow_module_draws() {
         for (name, source) in SOURCES {
             assert!(!source.contains("egui"), "flow/{name} reaches for egui");
+        }
+    }
+
+    #[test]
+    fn no_flow_module_reads_or_changes_the_machine() {
+        // The window carries out this work through `run` and `app`.
+        const EFFECTS: [&str; 7] = [
+            "hosts::status(",
+            "vpn::adapters(",
+            "netcheck::read(",
+            "run_cli(",
+            "Server::start(",
+            "std::fs",
+            "std::process",
+        ];
+        for (name, source) in SOURCES {
+            for effect in EFFECTS {
+                assert!(!source.contains(effect), "flow/{name} calls {effect}");
+            }
         }
     }
 }

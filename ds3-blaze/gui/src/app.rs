@@ -15,6 +15,7 @@ use ds3_blaze_core::event::Event;
 use ds3_blaze_core::hosts;
 use ds3_blaze_core::log;
 use ds3_blaze_core::server::{Config, Ports, Server, ServerHandle};
+use ds3_blaze_core::vpn::{self, Adapter};
 use eframe::egui::{self, Margin, RichText, vec2};
 use std::future::Future;
 use std::io;
@@ -137,7 +138,7 @@ impl App {
     pub fn new() -> io::Result<App> {
         let settings_path = settings::path();
         let settings = Settings::load(&settings_path);
-        let form = Form::read(settings.name.clone(), settings.own);
+        let form = start_form(&settings);
         let (done_sender, done) = mpsc::channel();
         let app = App {
             settings,
@@ -407,7 +408,7 @@ impl App {
     fn restored(&mut self, ctx: &egui::Context, result: io::Result<()>) {
         self.busy = false;
         if let Screen::Start(form) = &mut self.screen {
-            form.refresh();
+            read_again(form);
         }
         let restored = closing::restored(&result, &hosts::status());
         self.message = restored.message;
@@ -663,6 +664,27 @@ impl App {
     }
 }
 
+/// Returns this PC's adapters, as [`vpn::choices`] orders them, and its hosts
+/// state or the error of reading it.
+fn read_pc() -> (Vec<Adapter>, Result<hosts::State, String>) {
+    let adapters = vpn::adapters().map(vpn::choices).unwrap_or_default();
+    let hosts = hosts::status().map_err(|err| err.to_string());
+    (adapters, hosts)
+}
+
+/// Returns the start screen's form for the name and address in `settings`,
+/// over what [`read_pc`] reads.
+fn start_form(settings: &Settings) -> Form {
+    let (adapters, hosts) = read_pc();
+    Form::new(settings.name.clone(), settings.own, adapters, hosts)
+}
+
+/// Has `form` take what [`read_pc`] reads again.
+fn read_again(form: &mut Form) {
+    let (adapters, hosts) = read_pc();
+    form.update(adapters, hosts);
+}
+
 /// Draws the header of a mode's screen: Back as an arrow, then `title`;
 /// returns whether Back was pressed. `stay` disables Back and says why.
 fn header(ui: &mut egui::Ui, title: &str, stay: Option<&'static str>) -> bool {
@@ -810,7 +832,7 @@ impl eframe::App for App {
             Some((StartClick::RestoreHosts, ..)) => self.restore_hosts(&ctx),
             Some((StartClick::ReadAdapters, ..)) => {
                 if let Screen::Start(form) = &mut self.screen {
-                    form.refresh();
+                    read_again(form);
                 }
             }
             _ => {}
@@ -851,7 +873,7 @@ impl eframe::App for App {
             None => {}
         }
         if mode.back {
-            self.screen = Screen::Start(Form::read(self.settings.name.clone(), self.settings.own));
+            self.screen = Screen::Start(start_form(&self.settings));
         }
     }
 }
