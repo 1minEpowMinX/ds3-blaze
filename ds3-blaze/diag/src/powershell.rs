@@ -18,7 +18,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Runs `script` with the named arguments `args` and returns what it printed.
 ///
-/// The script is written to a file in the temporary folder and run with
+/// The script is written as UTF-8 with a byte order mark to a file in the
+/// temporary folder and run with
 /// `-File`, which takes it whatever the execution policy and the console code
 /// page; the file is removed afterwards. Each argument is passed as
 /// `-<name> <value>`. PowerShell runs without a console window of its own.
@@ -34,7 +35,10 @@ pub fn run(script: &str, args: &[(&str, String)]) -> io::Result<String> {
         std::process::id(),
         RUNS.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::write(&path, script)?;
+    // Windows PowerShell reads a script without a byte order mark in the ANSI
+    // code page, which turns a path outside ASCII, such as a user folder in
+    // Cyrillic, into another path; the mark makes it read UTF-8.
+    std::fs::write(&path, format!("\u{FEFF}{script}"))?;
     let mut command = Command::new("powershell");
     command
         .args([
@@ -70,4 +74,16 @@ pub fn run(script: &str, args: &[(&str, String)]) -> io::Result<String> {
         output.status,
         error.trim()
     )))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_script_keeps_text_outside_ascii() {
+        let text = r"C:\Users\Игрок\Загрузки\ds3-blaze™.exe";
+        let script = format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8\n'{text}'\n");
+        assert_eq!(run(&script, &[]).expect("runs").trim(), text);
+    }
 }
