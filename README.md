@@ -66,7 +66,15 @@ Without the window, remove the hosts entry from a PowerShell started as administ
 
 ## Logs and privacy
 
-The server writes its logs to `logs\` in the folder it runs from. They hold friend lists and IP addresses, so share them only privately. Logs of the `proxy` command also contain EA account data and the persona name; do not publish them. `.gitignore` keeps logs, traffic captures, memory dumps and game files out of the repository.
+The server writes its logs to `logs\` in the folder it runs from. It leaves out the names and EA ids of the player's EA App friends and the identifiers of the PC and the router, but the logs still hold the players' nicknames and IP addresses, so share them only privately. Logs written by versions up to 0.3.0 also hold the friend lists and hardware identifiers.
+
+[`tools/anonymize-log.ps1`](tools/anonymize-log.ps1) writes a copy of a log, or of every log in a folder, as `<name>.anonymized.log` with those fields hidden and every address outside the local network replaced by a label such as `<ip1>`. It works on logs of every version:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\anonymize-log.ps1 .\logs
+```
+
+Logs of the `proxy` command also contain EA account data and the persona name; the script refuses them, and they must not be published. `.gitignore` keeps logs, traffic captures, memory dumps and game files out of the repository.
 
 When a player logs in, the game sends the server the EA login token it got from the EA App. `ds3-blaze` ignores the token and leaves it out of the logs, but it still reaches the host's PC in plain text, and while it is valid it can sign in to EA as that player. Encryption cannot prevent this, since the host's PC is the recipient. Join only a host you trust.
 
