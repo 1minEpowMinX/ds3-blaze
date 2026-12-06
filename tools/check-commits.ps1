@@ -9,7 +9,8 @@ Commits): `<type>` from $Types, an optional lower-case `<scope>`, an optional
 stop. Merge commits are not checked: their subjects describe the branch.
 
 A branch other than main must be named `<type>/<name>`, with `<type>` from
-$Types and `<name>` in lower case.
+$Types and `<name>` in lower case. A branch matching $BotBranchPattern is
+exempt from the name check; its commit subjects are checked like any other.
 
 .PARAMETER Range
 Commits to check, as a git revision range such as origin/main..HEAD.
@@ -43,6 +44,9 @@ $MainBranch = 'main'
 $SubjectPattern = '^(?<type>[a-z0-9]+)(\((?<scope>[^)]*)\))?!?: (?<description>.*)$'
 $ScopePattern = '^[a-z0-9][a-z0-9-]*$'
 $BranchPattern = '^(?<type>[a-z0-9]+)/[a-z0-9][a-z0-9._-]*$'
+# Dependabot always names its branches dependabot/<ecosystem>/<path>/<update>;
+# .github/dependabot.yml can change the separator but not the prefix.
+$BotBranchPattern = '^dependabot/'
 
 $problems = New-Object System.Collections.Generic.List[string]
 
@@ -68,7 +72,7 @@ function Test-Subject([string]$Subject, [string]$Where) {
     }
 }
 
-if ($Branch -and $Branch -ne $MainBranch) {
+if ($Branch -and $Branch -ne $MainBranch -and $Branch -cnotmatch $BotBranchPattern) {
     if ($Branch -cnotmatch $BranchPattern) {
         $problems.Add("branch '$Branch' is not '<type>/<name>' in lower case")
     } elseif ($Types -cnotcontains $Matches.type) {
