@@ -152,10 +152,81 @@ const HIDDEN_BODIES: &[(u16, u16)] = &[
     ),
 ];
 
+/// Tags whose values are replaced by [`HIDDEN_VALUE`] wherever they appear in a
+/// logged body.
+const HIDDEN_TAGS: &[&str] = &[
+    // preAuth: hardware identifiers of the client PC.
+    "HWID", "MAC",
+    // setUsersToList: persona names and EA ids of the player's EA App friends.
+    "PNAM", "XREF", // setClientMetrics: the UPnP name of the player's router.
+    "UDEV",
+];
+
+/// Placeholder written in place of a [`HIDDEN_TAGS`] value.
+const HIDDEN_VALUE: &str = "<hidden>";
+
+/// Requests that carry [`HIDDEN_TAGS`] values; their bodies are left out of
+/// logs when they do not parse as TDF.
+// The hex dump written for an unparsed body would show those values verbatim.
+const PERSONAL_BODIES: &[(u16, u16)] = &[
+    (components::util::COMPONENT, components::util::PRE_AUTH),
+    (
+        components::util::COMPONENT,
+        components::util::SET_CLIENT_METRICS,
+    ),
+    (
+        components::association_lists::COMPONENT,
+        components::association_lists::SET_USERS_TO_LIST,
+    ),
+];
+
+/// Returns `tree` with the value of every [`HIDDEN_TAGS`] field replaced by
+/// [`HIDDEN_VALUE`].
+///
+/// Returns `None` when such a field holds anything other than a number or a
+/// string on a single line.
+fn mask_tree(tree: &str) -> Option<String> {
+    let mut out = String::with_capacity(tree.len());
+    for line in tree.split_inclusive('\n') {
+        let body = line.trim_end_matches('\n');
+        let indent = body.len() - body.trim_start_matches(' ').len();
+        let field = &body[indent..];
+        let hidden = HIDDEN_TAGS.iter().find_map(|tag| {
+            field
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_prefix(tag))
+                .and_then(|rest| rest.strip_prefix("\": "))
+                .map(|value| (tag, value))
+        });
+        let Some((tag, value)) = hidden else {
+            out.push_str(line);
+            continue;
+        };
+        // The stringifier writes strings without escaping, so a quote or a line
+        // break inside one would let part of the value pass as other lines.
+        let value = value.strip_suffix(',')?;
+        let single_string = value.len() >= 2
+            && value.starts_with('"')
+            && value.ends_with('"')
+            && !value[1..value.len() - 1].contains('"');
+        let number = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+        if !single_string && !number {
+            return None;
+        }
+        out.push_str(&body[..indent]);
+        out.push_str(&format!("\"{tag}\": {HIDDEN_VALUE},"));
+        out.push_str(&line[body.len()..]);
+    }
+    Some(out)
+}
+
 impl fmt::Display for Frame {
     /// Formats the header on one line, then the body as a TDF tree, or as hex
-    /// when the body does not parse as TDF. Request bodies of [`HIDDEN_BODIES`]
-    /// commands are replaced by a placeholder.
+    /// when the body does not parse as TDF.
+    ///
+    /// Request bodies of [`HIDDEN_BODIES`] commands are replaced by a
+    /// placeholder, and so are bodies whose [`HIDDEN_TAGS`] values cannot be
+    /// masked, or that belong to [`PERSONAL_BODIES`] requests and do not parse.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let h = &self.header;
         let notify = h.ty == FrameType::Notify;
@@ -180,11 +251,18 @@ impl fmt::Display for Frame {
         }
         let (tree, complete) =
             TdfStringifier::<String>::new_string(TdfDeserializer::new(&self.contents));
-        f.write_str(&tree)?;
-        if !complete {
-            writeln!(f, "\n(TDF parse stopped) raw: {}", hex(&self.contents))?;
+        let personal =
+            h.ty == FrameType::Request && PERSONAL_BODIES.contains(&(h.component, h.command));
+        match mask_tree(&tree) {
+            Some(masked) if complete || !personal => {
+                f.write_str(&masked)?;
+                if !complete {
+                    writeln!(f, "\n(TDF parse stopped) raw: {}", hex(&self.contents))?;
+                }
+                Ok(())
+            }
+            _ => writeln!(f, "(body hidden: personal data)"),
         }
-        Ok(())
     }
 }
 
@@ -297,6 +375,70 @@ mod tests {
             .encode(frame, &mut buf)
             .expect("encode");
         buf
+    }
+
+    /// A `setUsersToList` request listing one friend named `name`.
+    struct Friends<'a> {
+        name: &'a str,
+    }
+
+    impl TdfSerialize for Friends<'_> {
+        fn serialize<S: tdf::TdfSerializer>(&self, w: &mut S) {
+            w.tag_list_start(b"BIDL", tdf::TdfType::Group, 1);
+            w.tag_str(b"PNAM", self.name);
+            w.tag_u64(b"XREF", 1_000_000_000_042);
+            w.tag_group_end();
+            w.tag_u8(b"MUTA", 0);
+        }
+    }
+
+    fn friends_request(name: &str) -> Frame {
+        Frame::request(
+            1,
+            components::association_lists::COMPONENT,
+            components::association_lists::SET_USERS_TO_LIST,
+            Friends { name },
+        )
+    }
+
+    #[test]
+    fn friend_names_and_ids_are_masked() {
+        let text = friends_request("SomeFriend").to_string();
+        assert!(!text.contains("SomeFriend"), "{text}");
+        assert!(!text.contains("1000000000042"), "{text}");
+        assert!(text.contains("\"PNAM\": <hidden>,"), "{text}");
+        assert!(text.contains("\"XREF\": <hidden>,"), "{text}");
+        assert!(text.contains("\"MUTA\": 0,"), "{text}");
+    }
+
+    #[test]
+    fn value_spanning_lines_hides_the_whole_body() {
+        let text = friends_request("a\n      \"MUTA\": 1,\n\"").to_string();
+        assert!(text.ends_with("(body hidden: personal data)\n"), "{text}");
+        assert!(!text.contains("MUTA"), "{text}");
+    }
+
+    #[test]
+    fn value_with_a_quote_hides_the_whole_body() {
+        let text = friends_request("a\", \"b").to_string();
+        assert!(text.ends_with("(body hidden: personal data)\n"), "{text}");
+    }
+
+    #[test]
+    fn unparsed_personal_body_is_not_dumped() {
+        let mut frame = friends_request("SomeFriend");
+        let mut contents = frame.contents.to_vec();
+        contents.truncate(contents.len() - 4);
+        frame.contents = Bytes::from(contents);
+        let text = frame.to_string();
+        assert!(text.ends_with("(body hidden: personal data)\n"), "{text}");
+        assert!(!text.contains("raw:"), "{text}");
+    }
+
+    #[test]
+    fn unparsed_body_of_other_commands_is_dumped() {
+        let text = frame(3).to_string();
+        assert!(text.contains("(TDF parse stopped) raw: ab ab ab"), "{text}");
     }
 
     #[test]
