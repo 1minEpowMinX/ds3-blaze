@@ -137,6 +137,10 @@ impl Frame {
 }
 
 /// Commands whose request bodies carry credentials and are left out of logs.
+// Whole bodies rather than HIDDEN_TAGS: which tags hold a credential differs
+// between login commands and client versions, and a tag missing from a list
+// would put a live EA token in the log. Hiding the body needs no such list and
+// holds when the body does not parse.
 const HIDDEN_BODIES: &[(u16, u16)] = &[
     (
         components::authentication::COMPONENT,
