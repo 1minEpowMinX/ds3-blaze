@@ -234,3 +234,6 @@ if ($Failures.Count -gt 0) {
     exit 1
 }
 Write-Output "All checks passed ($($PSVersionTable.PSEdition) $($PSVersionTable.PSVersion))."
+# $LASTEXITCODE still holds the 1 of the run that was meant to fail, and a
+# GitHub Actions step ends with 'exit $LASTEXITCODE' after the script.
+exit 0
