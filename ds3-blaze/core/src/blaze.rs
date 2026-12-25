@@ -5,8 +5,8 @@
 //! empty response, so a client run shows which commands still need one.
 
 use crate::components::{
-    association_lists as assoc, authentication as auth, game_manager as gm, user_sessions as us,
-    util,
+    association_lists as assoc, authentication as auth, game_manager as gm, game_reporting as gr,
+    user_sessions as us, util,
 };
 use crate::event::{self, Event};
 use crate::fire::{FireCodec, Frame, FrameType};
@@ -570,6 +570,25 @@ impl Session {
                 let id = read(frame, |r| r.tag::<u32>(b"GID")).unwrap_or_default();
                 let known = lock_games(&self.config).replay(id, &mut self.outbox);
                 log!(&self.tag, "replayGame game {id}{}", unknown_suffix(known));
+                Frame::response_empty(h)
+            }
+            (gr::COMPONENT, gr::SUBMIT_TRUSTED_END_GAME_REPORT) => {
+                // The id comes from the report, not from the game: a guest's report
+                // can arrive after the host's `replayGame` has changed the game's.
+                match read(frame, |r| r.tag::<u64>(b"GRID")) {
+                    Some(reporting_id) => {
+                        log!(&self.tag, "end-game report of round {reporting_id}");
+                        self.outbox.push(
+                            &self.tx,
+                            Frame::notify(
+                                gr::COMPONENT,
+                                gr::GAME_REPORT_SUBMITTED,
+                                game::ReportSubmitted { reporting_id },
+                            ),
+                        );
+                    }
+                    None => log!(&self.tag, "submitTrustedEndGameReport body not understood"),
+                }
                 Frame::response_empty(h)
             }
             (gm::COMPONENT, gm::SET_GAME_SETTINGS) => {
@@ -1161,6 +1180,27 @@ mod tests {
             }
         }
 
+        /// Returns the next frame from the server.
+        async fn next_frame(&mut self) -> Frame {
+            tokio::time::timeout(Duration::from_secs(5), self.framed.next())
+                .await
+                .expect("a frame follows")
+                .expect("frame")
+                .expect("frame")
+        }
+
+        /// Checks that the server sends nothing ahead of its reply to a new ping.
+        async fn expect_nothing_queued(&mut self) {
+            self.seq += 1;
+            let ping = Frame::request(self.seq, util::COMPONENT, util::PING, Empty);
+            self.framed.send(ping).await.expect("send");
+            let frame = self.next_frame().await;
+            assert_eq!(
+                (frame.header.component, frame.header.command),
+                (util::COMPONENT, util::PING)
+            );
+        }
+
         /// Waits for the server to close the connection.
         async fn closed(&mut self) {
             assert!(
@@ -1348,24 +1388,79 @@ mod tests {
         let reply = host.call(gm::COMPONENT, gm::REPLAY_GAME, GameId(id)).await;
         assert_eq!(reply.header.ty, FrameType::Response);
 
-        let mut round = Vec::new();
-        for _ in 0..3 {
-            let frame = tokio::time::timeout(Duration::from_secs(5), host.framed.next())
-                .await
-                .expect("a notification follows the response")
-                .expect("frame")
-                .expect("frame");
-            round.push(frame);
+        let state = host.next_frame().await;
+        assert_eq!(
+            (state.header.component, state.header.command),
+            (gm::COMPONENT, gm::GAME_STATE_CHANGE)
+        );
+        assert_eq!(read(&state, |r| r.tag::<u8>(b"GSTA")), Some(0x82));
+        let reporting_id = host.next_frame().await;
+        assert_eq!(
+            (reporting_id.header.component, reporting_id.header.command),
+            (gm::COMPONENT, gm::GAME_REPORTING_ID_CHANGE)
+        );
+        host.expect_nothing_queued().await;
+    }
+
+    /// `submitTrustedEndGameReport` body Dead Space 3 sends, with the player id 1
+    /// and the reporting id [`REPORTED_ROUND`].
+    struct EndGameReport;
+
+    /// Reporting id in [`EndGameReport`].
+    const REPORTED_ROUND: u64 = 5;
+
+    impl TdfSerialize for EndGameReport {
+        fn serialize<S: tdf::prelude::TdfSerializer>(&self, w: &mut S) {
+            w.write_slice(&[
+                0x9a, 0xec, 0xe8, 0x00, 0x00, 0xc3, 0x2d, 0xb4, 0x07, 0x00, 0xcb, 0x0c, 0xb4, 0x03,
+                0x9e, 0x1b, 0x65, 0x07, 0x01, 0x9c, 0xc2, 0xa9, 0x92, 0x01, 0x9e, 0x1b, 0x65, 0x03,
+                0xc2, 0xce, 0x72, 0x05, 0x00, 0x03, 0x01, 0x01, 0x86, 0x3a, 0xec, 0x00, 0x00, 0x8e,
+                0xdc, 0x2c, 0x00, 0x02, 0x92, 0x9c, 0xed, 0x00, 0x09, 0x96, 0xcc, 0xf6, 0x00, 0x00,
+                0x97, 0x2a, 0xec, 0x00, 0x00, 0x97, 0x8a, 0xec, 0x00, 0x00, 0x9a, 0x1e, 0x25, 0x00,
+                0x00, 0xa2, 0xda, 0x24, 0x00, 0x00, 0xa2, 0xfc, 0xa4, 0x00, 0x00, 0xb6, 0xca, 0xec,
+                0x00, 0x00, 0xca, 0x5d, 0xa9, 0x00, 0x00, 0xcf, 0x4a, 0xec, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x9f, 0x2a, 0x64, 0x00, 0x05, 0x9f, 0x4e, 0x70, 0x01, 0x0a, 0x44, 0x65, 0x61,
+                0x64, 0x53, 0x70, 0x61, 0x63, 0x65, 0x00, 0x00,
+            ]);
         }
-        let [state, reporting_id, report] = &round[..] else {
-            unreachable!()
-        };
-        assert_eq!(read(state, |r| r.tag::<u8>(b"GSTA")), Some(0x82));
-        let new_id = read(reporting_id, |r| r.tag::<u64>(b"GRID")).expect("new id");
-        let finished_id = read(report, |r| r.tag::<u64>(b"GRID")).expect("finished id");
-        assert_ne!(new_id, finished_id);
+    }
+
+    #[tokio::test]
+    async fn end_game_report_is_confirmed_after_its_response_to_its_sender_only() {
+        let config = Arc::new(config());
+        let mut reporter = Client::connect_to(&config, 1);
+        let mut other = Client::connect_to(&config, 2);
+        for client in [&mut reporter, &mut other] {
+            client
+                .call(auth::COMPONENT, auth::SILENT_LOGIN, Empty)
+                .await;
+            // The login's own notifications arrive ahead of this reply.
+            client.request(util::PING, Empty).await;
+        }
+
+        let reply = reporter
+            .call(
+                gr::COMPONENT,
+                gr::SUBMIT_TRUSTED_END_GAME_REPORT,
+                EndGameReport,
+            )
+            .await;
+        assert_eq!(reply.header.ty, FrameType::Response);
+        assert!(reply.contents.is_empty());
+
+        let confirmed = reporter.next_frame().await;
+        assert_eq!(
+            (confirmed.header.component, confirmed.header.command),
+            (gr::COMPONENT, gr::GAME_REPORT_SUBMITTED)
+        );
+        assert_eq!(
+            read(&confirmed, |r| r.tag::<u64>(b"GRID")),
+            Some(REPORTED_ROUND)
+        );
         // EA's `GameReportSubmitted` body is 39 bytes, 16 of them its two 8-byte ids.
-        assert_eq!(report.contents.len(), 39 - 16 + 2);
+        assert_eq!(confirmed.contents.len(), 39 - 16 + 2);
+        reporter.expect_nothing_queued().await;
+        other.expect_nothing_queued().await;
     }
 
     #[tokio::test]

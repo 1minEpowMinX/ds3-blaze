@@ -6,7 +6,7 @@
 //! and the Blaze 3 TDF definitions of Aim4kill/BlazeSDK; values the Dead Space 3
 //! client sends in `createGame` are echoed back instead of Mass Effect 3 constants.
 
-use crate::components::{game_manager as gm, game_reporting as gr, user_sessions as us};
+use crate::components::{game_manager as gm, user_sessions as us};
 use crate::fire::Frame;
 use crate::models::{self, NetData, Player};
 use crate::snapshot::{self, Checkpoint, RoomState, SetupReason};
@@ -280,21 +280,13 @@ pub struct Game {
 }
 
 impl Game {
-    /// Queues `value` as GameManager notification `command` for every member.
+    /// Queues `value` as notification `command` for every member.
     fn notify_all<V: TdfSerialize + Clone>(&self, out: &mut Outbox, command: u16, value: V) {
-        self.notify_all_from(out, gm::COMPONENT, command, value);
-    }
-
-    /// Queues `value` as notification `command` of `component` for every member.
-    fn notify_all_from<V: TdfSerialize + Clone>(
-        &self,
-        out: &mut Outbox,
-        component: u16,
-        command: u16,
-        value: V,
-    ) {
         for member in &self.players {
-            out.push(&member.tx, Frame::notify(component, command, value.clone()));
+            out.push(
+                &member.tx,
+                Frame::notify(gm::COMPONENT, command, value.clone()),
+            );
         }
     }
 
@@ -783,11 +775,11 @@ impl Games {
     }
 
     /// Starts a new round of game `id`: returns it to `PRE_GAME` under a new
-    /// reporting id and queues both changes and the finished round's
-    /// `GameReportSubmitted` for its members; returns `false` for an unknown game.
+    /// reporting id and queues both changes for its members; returns `false` for
+    /// an unknown game.
     pub fn replay(&mut self, id: u32, out: &mut Outbox) -> bool {
-        // The host's game answers EA's three notifications by moving the game to
-        // `IN_GAME`; after the state change alone it leaves the game in `PRE_GAME`.
+        // The state change alone is not enough: the host's game then leaves the
+        // room in `PRE_GAME` instead of moving it to `IN_GAME`.
         if !self.advance_state(id, STATE_PRE_GAME, out) {
             return false;
         }
@@ -795,21 +787,13 @@ impl Games {
         let Some(game) = self.games.get_mut(&id) else {
             return false;
         };
-        let finished_id = std::mem::replace(&mut game.reporting_id, reporting_id);
+        game.reporting_id = reporting_id;
         game.notify_all(
             out,
             gm::GAME_REPORTING_ID_CHANGE,
             ReportingIdChange {
                 game_id: id,
                 reporting_id,
-            },
-        );
-        game.notify_all_from(
-            out,
-            gr::COMPONENT,
-            gr::GAME_REPORT_SUBMITTED,
-            ReportSubmitted {
-                reporting_id: finished_id,
             },
         );
         true
@@ -1203,9 +1187,9 @@ impl TdfSerialize for ReportingIdChange {
 }
 
 /// `GameReportSubmitted` notification of a final report accepted without error.
-#[derive(Clone)]
-struct ReportSubmitted {
-    reporting_id: u64,
+pub struct ReportSubmitted {
+    /// Id of the round the report is about.
+    pub reporting_id: u64,
 }
 
 impl TdfSerialize for ReportSubmitted {
@@ -1592,7 +1576,7 @@ mod tests {
     }
 
     #[test]
-    fn replay_reaches_every_member_in_eas_order() {
+    fn replay_starts_the_round_for_every_member() {
         let (mut games, ticket, host) = host_and_guest();
         let mut out = Outbox::default();
         assert!(games.replay(ticket.game_id, &mut out));
@@ -1602,7 +1586,6 @@ mod tests {
                 [
                     (gm::COMPONENT, gm::GAME_STATE_CHANGE),
                     (gm::COMPONENT, gm::GAME_REPORTING_ID_CHANGE),
-                    (gr::COMPONENT, gr::GAME_REPORT_SUBMITTED),
                 ]
             );
         }
