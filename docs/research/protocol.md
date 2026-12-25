@@ -65,6 +65,17 @@ The protocol test (`ds3-blaze/diag/tests/protocol`) exercises all of this with a
 - **Identifier.** The game's `bigfile0.viv` holds the list of levels in plain text: `/MAPNAME` opens a level, and each line of its `/CHECKPOINT` section is a restore point's name and identifier, up to `/LEVELEND`. Debug levels after the campaign's list some identifiers again. The identifier of a room not yet started, `_0000000_0000000_v3` after one letter, is not listed.
 - **Finding the list.** The archive starts with `BIGH`, a size, the number of entries and the header's size, followed by one entry per file: offset, length and name hash, the numbers big-endian. `core/src/levels.rs` names the list's hash.
 
+## A new round at the first restore point (2026-12-25)
+
+When a room saves its first new restore point, the host's game moves it to `POST_GAME` (`advanceGameState`, `GSTA 4`) and sends `submitTrustedEndGameReport` and `replayGame` (`GID`) without waiting for a response. With two players the guest's game sends its own `submitTrustedEndGameReport` up to a second later. The reference is a solo room on EA's servers (proxy log `ds3-blaze-20261225-112357.log`; it contains account data and must not be published).
+
+- **EA's reply.** Both requests get empty responses. Then come `GameStateChange` to `PRE_GAME` (`0x82`), `GameReportingIDChange` (`GID` and a new `GRID`) and `GameReportSubmitted` (`EROR 0`, `FNL 1`, the finished round's id in `GRID` and `GHID`). The finished round's id is the `GSID` of the room's `GameSetup`. EA also sends session updates around them, which the emulator leaves out.
+- **The game's answer.** 59 ms later the host's game sends `advanceGameState` with `IN_GAME` (`0x83`), so on EA the room spends about 0.2 s in `POST_GAME`.
+- **Parts of the reply.** With an empty response alone the room stays in `POST_GAME` until the players leave. With `GameStateChange` alone the game sends nothing further and the room stays in `PRE_GAME`. Which of the other two notifications the game waits for is unknown.
+- **Handling.** `Games::replay` in `core/src/game.rs` sends the three notifications to every member. `replayGame` from anyone but the host is refused.
+
+Not verified in game: the emulator's reply, and what EA sends the guest.
+
 ## DLC (2026-11-24)
 
 The server does not report DLC ownership; the online pass is the only entitlement the game needs from Blaze.

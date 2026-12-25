@@ -6,7 +6,7 @@
 //! and the Blaze 3 TDF definitions of Aim4kill/BlazeSDK; values the Dead Space 3
 //! client sends in `createGame` are echoed back instead of Mass Effect 3 constants.
 
-use crate::components::{game_manager as gm, user_sessions as us};
+use crate::components::{game_manager as gm, game_reporting as gr, user_sessions as us};
 use crate::fire::Frame;
 use crate::models::{self, NetData, Player};
 use crate::snapshot::{self, Checkpoint, RoomState, SetupReason};
@@ -274,17 +274,27 @@ pub struct Game {
     attributes: Vec<(String, String)>,
     request: CreateGameRequest,
     seed: u32,
+    /// Id of the round being played (`GSID`, `GRID`), under which its report is filed.
+    reporting_id: u64,
     players: Vec<GamePlayer>,
 }
 
 impl Game {
-    /// Queues `value` as notification `command` for every member.
+    /// Queues `value` as GameManager notification `command` for every member.
     fn notify_all<V: TdfSerialize + Clone>(&self, out: &mut Outbox, command: u16, value: V) {
+        self.notify_all_from(out, gm::COMPONENT, command, value);
+    }
+
+    /// Queues `value` as notification `command` of `component` for every member.
+    fn notify_all_from<V: TdfSerialize + Clone>(
+        &self,
+        out: &mut Outbox,
+        component: u16,
+        command: u16,
+        value: V,
+    ) {
         for member in &self.players {
-            out.push(
-                &member.tx,
-                Frame::notify(gm::COMPONENT, command, value.clone()),
-            );
+            out.push(&member.tx, Frame::notify(component, command, value.clone()));
         }
     }
 
@@ -339,6 +349,7 @@ impl Game {
 #[derive(Default)]
 pub struct Games {
     next_id: u32,
+    next_reporting_id: u64,
     next_matchmaking_id: u32,
     users: HashMap<u32, User>,
     games: HashMap<u32, Game>,
@@ -459,6 +470,7 @@ impl Games {
             attributes: request.attributes.clone(),
             request,
             seed,
+            reporting_id: self.new_reporting_id(),
             players: vec![host],
         };
         let setup = GameSetup {
@@ -743,6 +755,12 @@ impl Games {
             )
     }
 
+    /// Returns a new reporting id.
+    fn new_reporting_id(&mut self) -> u64 {
+        self.next_reporting_id += 1;
+        self.next_reporting_id
+    }
+
     /// Returns a new matchmaking session id.
     pub fn next_matchmaking_id(&mut self) -> u32 {
         self.next_matchmaking_id += 1;
@@ -760,6 +778,39 @@ impl Games {
             out,
             gm::GAME_STATE_CHANGE,
             StateChange { game_id: id, state },
+        );
+        true
+    }
+
+    /// Starts a new round of game `id`: returns it to `PRE_GAME` under a new
+    /// reporting id and queues both changes and the finished round's
+    /// `GameReportSubmitted` for its members; returns `false` for an unknown game.
+    pub fn replay(&mut self, id: u32, out: &mut Outbox) -> bool {
+        // The host's game answers EA's three notifications by moving the game to
+        // `IN_GAME`; after the state change alone it leaves the game in `PRE_GAME`.
+        if !self.advance_state(id, STATE_PRE_GAME, out) {
+            return false;
+        }
+        let reporting_id = self.new_reporting_id();
+        let Some(game) = self.games.get_mut(&id) else {
+            return false;
+        };
+        let finished_id = std::mem::replace(&mut game.reporting_id, reporting_id);
+        game.notify_all(
+            out,
+            gm::GAME_REPORTING_ID_CHANGE,
+            ReportingIdChange {
+                game_id: id,
+                reporting_id,
+            },
+        );
+        game.notify_all_from(
+            out,
+            gr::COMPONENT,
+            gr::GAME_REPORT_SUBMITTED,
+            ReportSubmitted {
+                reporting_id: finished_id,
+            },
         );
         true
     }
@@ -990,7 +1041,7 @@ impl TdfSerialize for GameSetup<'_> {
             w.tag_str(b"GNAM", &request.name);
             w.tag_u64(b"GPVH", version_hash(&request.version));
             w.tag_u16(b"GSET", game.settings);
-            w.tag_u64(b"GSID", u64::from(game.id));
+            w.tag_u64(b"GSID", game.reporting_id);
             w.tag_u8(b"GSTA", game.state);
             w.tag_str(b"GTYP", &request.game_type);
             w.tag_str_empty(b"GURL");
@@ -1134,6 +1185,37 @@ impl TdfSerialize for GameRemoved {
     fn serialize<S: TdfSerializer>(&self, w: &mut S) {
         w.tag_u32(b"GID", self.game_id);
         w.tag_u8(b"REAS", self.reason);
+    }
+}
+
+/// `GameReportingIDChange` notification.
+#[derive(Clone)]
+struct ReportingIdChange {
+    game_id: u32,
+    reporting_id: u64,
+}
+
+impl TdfSerialize for ReportingIdChange {
+    fn serialize<S: TdfSerializer>(&self, w: &mut S) {
+        w.tag_u32(b"GID", self.game_id);
+        w.tag_u64(b"GRID", self.reporting_id);
+    }
+}
+
+/// `GameReportSubmitted` notification of a final report accepted without error.
+#[derive(Clone)]
+struct ReportSubmitted {
+    reporting_id: u64,
+}
+
+impl TdfSerialize for ReportSubmitted {
+    fn serialize<S: TdfSerializer>(&self, w: &mut S) {
+        w.tag_var_int_list_empty(b"DATA");
+        w.tag_zero(b"EROR");
+        w.tag_bool(b"FNL", true);
+        // EA's server files the report's history under its reporting id.
+        w.tag_u64(b"GHID", self.reporting_id);
+        w.tag_u64(b"GRID", self.reporting_id);
     }
 }
 
@@ -1494,13 +1576,10 @@ mod tests {
         let (version, hash) = KNOWN_VERSION_HASHES[0];
         let id = games.create(request(version), host, &mut out).unwrap();
         let setup = &out.0[0].1.contents;
-        let field = |tag: &'static [u8]| {
-            TdfDeserializer::new(setup)
-                .group(b"GAME", |r| r.tag::<u64>(tag))
-                .unwrap()
-        };
-        assert_eq!(field(b"GPVH"), hash);
-        assert_eq!(field(b"GSID"), u64::from(id));
+        let sent_hash: u64 = TdfDeserializer::new(setup)
+            .group(b"GAME", |r| r.tag(b"GPVH"))
+            .unwrap();
+        assert_eq!(sent_hash, hash);
         let gid: u32 = TdfDeserializer::new(setup)
             .group(b"GAME", |r| r.tag(b"GID"))
             .unwrap();
@@ -1510,6 +1589,67 @@ mod tests {
             .group(b"GAME", |r| r.tag(b"ADMN"))
             .unwrap();
         assert_eq!((gid, admins), (id, vec![host]));
+    }
+
+    #[test]
+    fn replay_reaches_every_member_in_eas_order() {
+        let (mut games, ticket, host) = host_and_guest();
+        let mut out = Outbox::default();
+        assert!(games.replay(ticket.game_id, &mut out));
+        for player_id in [host, ticket.player_id] {
+            assert_eq!(
+                received(&games, &out, player_id),
+                [
+                    (gm::COMPONENT, gm::GAME_STATE_CHANGE),
+                    (gm::COMPONENT, gm::GAME_REPORTING_ID_CHANGE),
+                    (gr::COMPONENT, gr::GAME_REPORT_SUBMITTED),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn replay_of_an_unknown_game_changes_nothing() {
+        let mut out = Outbox::default();
+        assert!(!Games::default().replay(1, &mut out));
+        assert!(out.0.is_empty());
+    }
+
+    #[test]
+    fn player_joining_a_replayed_game_gets_its_new_reporting_id() {
+        let mut games = Games::default();
+        let host = log_in(&mut games, "host");
+        let guest = log_in(&mut games, "guest");
+        let mut out = Outbox::default();
+        let id = games.create(request("v1"), host, &mut out).unwrap();
+        games.replay(id, &mut out);
+        let announced: Option<u64> = out
+            .0
+            .iter()
+            .find(|(_, f)| f.header.command == gm::GAME_REPORTING_ID_CHANGE)
+            .map(|(_, f)| TdfDeserializer::new(&f.contents).tag(b"GRID").unwrap());
+
+        let mut joined = Outbox::default();
+        games
+            .join(
+                id,
+                guest,
+                SLOT_PUBLIC_PARTICIPANT,
+                SetupReason::Join,
+                &mut joined,
+            )
+            .unwrap();
+        let (_, setup) = joined
+            .0
+            .iter()
+            .find(|(_, f)| {
+                (f.header.component, f.header.command) == (gm::COMPONENT, gm::GAME_SETUP)
+            })
+            .unwrap();
+        let reporting_id: u64 = TdfDeserializer::new(&setup.contents)
+            .group(b"GAME", |r| r.tag(b"GSID"))
+            .unwrap();
+        assert_eq!(Some(reporting_id), announced);
     }
 
     #[test]

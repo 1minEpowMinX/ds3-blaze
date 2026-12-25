@@ -566,6 +566,12 @@ impl Session {
                 );
                 Frame::response_empty(h)
             }
+            (gm::COMPONENT, gm::REPLAY_GAME) => {
+                let id = read(frame, |r| r.tag::<u32>(b"GID")).unwrap_or_default();
+                let known = lock_games(&self.config).replay(id, &mut self.outbox);
+                log!(&self.tag, "replayGame game {id}{}", unknown_suffix(known));
+                Frame::response_empty(h)
+            }
             (gm::COMPONENT, gm::SET_GAME_SETTINGS) => {
                 let id = read(frame, |r| r.tag::<u32>(b"GID")).unwrap_or_default();
                 let settings = read(frame, |r| r.tag::<u16>(b"GSET")).unwrap_or_default();
@@ -754,6 +760,7 @@ impl Session {
         }
         let target = match h.command {
             gm::ADVANCE_GAME_STATE
+            | gm::REPLAY_GAME
             | gm::SET_GAME_SETTINGS
             | gm::SET_GAME_ATTRIBUTES
             | gm::DESTROY_GAME => None,
@@ -1294,5 +1301,86 @@ mod tests {
         let silent = tokio::time::Instant::now();
         client.closed().await;
         assert_eq!(silent.elapsed(), IDLE_TIMEOUT);
+    }
+
+    /// Request body naming a game.
+    struct GameId(u32);
+
+    impl TdfSerialize for GameId {
+        fn serialize<S: tdf::prelude::TdfSerializer>(&self, w: &mut S) {
+            w.tag_u32(b"GID", self.0);
+        }
+    }
+
+    /// `advanceGameState` body: a game and its new state.
+    struct AdvanceState(u32, u8);
+
+    impl TdfSerialize for AdvanceState {
+        fn serialize<S: tdf::prelude::TdfSerializer>(&self, w: &mut S) {
+            w.tag_u32(b"GID", self.0);
+            w.tag_u8(b"GSTA", self.1);
+        }
+    }
+
+    /// Game state `POST_GAME`.
+    const POST_GAME: u8 = 0x4;
+
+    /// Logs `host` in, creates its game, moves it to `POST_GAME` and returns the
+    /// game id.
+    async fn finished_game(host: &mut Client) -> u32 {
+        host.call(auth::COMPONENT, auth::SILENT_LOGIN, Empty).await;
+        let reply = host.call(gm::COMPONENT, gm::CREATE_GAME, Empty).await;
+        let id = read(&reply, |r| r.tag::<u32>(b"GID")).expect("game id");
+        host.call(
+            gm::COMPONENT,
+            gm::ADVANCE_GAME_STATE,
+            AdvanceState(id, POST_GAME),
+        )
+        .await;
+        id
+    }
+
+    #[tokio::test]
+    async fn replay_starts_a_new_round_after_its_response() {
+        let mut host = Client::connect();
+        let id = finished_game(&mut host).await;
+
+        let reply = host.call(gm::COMPONENT, gm::REPLAY_GAME, GameId(id)).await;
+        assert_eq!(reply.header.ty, FrameType::Response);
+
+        let mut round = Vec::new();
+        for _ in 0..3 {
+            let frame = tokio::time::timeout(Duration::from_secs(5), host.framed.next())
+                .await
+                .expect("a notification follows the response")
+                .expect("frame")
+                .expect("frame");
+            round.push(frame);
+        }
+        let [state, reporting_id, report] = &round[..] else {
+            unreachable!()
+        };
+        assert_eq!(read(state, |r| r.tag::<u8>(b"GSTA")), Some(0x82));
+        let new_id = read(reporting_id, |r| r.tag::<u64>(b"GRID")).expect("new id");
+        let finished_id = read(report, |r| r.tag::<u64>(b"GRID")).expect("finished id");
+        assert_ne!(new_id, finished_id);
+        // EA's `GameReportSubmitted` body is 39 bytes, 16 of them its two 8-byte ids.
+        assert_eq!(report.contents.len(), 39 - 16 + 2);
+    }
+
+    #[tokio::test]
+    async fn replay_by_a_player_who_is_not_the_host_is_refused() {
+        let config = Arc::new(config());
+        let mut host = Client::connect_to(&config, 1);
+        let id = finished_game(&mut host).await;
+        let mut other = Client::connect_to(&config, 2);
+        other.call(auth::COMPONENT, auth::SILENT_LOGIN, Empty).await;
+
+        let reply = other.call(gm::COMPONENT, gm::REPLAY_GAME, GameId(id)).await;
+        assert_eq!(reply.header.error, game::ERR_PERMISSION_DENIED);
+        assert_eq!(
+            snapshot(&config).rooms[0].state,
+            crate::snapshot::RoomState::Other(POST_GAME)
+        );
     }
 }
