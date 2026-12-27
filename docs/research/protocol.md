@@ -76,8 +76,10 @@ The references are rooms on EA's servers: two solo ones (proxy logs `ds3-blaze-2
 - **The game's answer.** 34 to 60 ms later the host's game sends `advanceGameState` with `IN_GAME` (`0x83`), which reaches the guest as a `GameStateChange`.
 - **Parts of the reply.** With `GameStateChange` alone the game sends nothing further and the room stays in `PRE_GAME`. Which of the other two notifications the game waits for is unknown.
 - **Handling.** `Games::replay` in `core/src/game.rs` starts the round for every member, and the session in `core/src/blaze.rs` confirms each report to its sender under the id the report names. `replayGame` from anyone but the host is refused.
+- **In game.** In a solo run on the emulator (2026-12-27, two rooms), the host's game answered the reply with `IN_GAME` at 4 of 4 new restore points, 66 to 67 ms later, and each report carried the current round's id.
+- **Timing for the guest.** On EA the guest got `PRE_GAME` 0.7 to 1.2 s after `POST_GAME`, when its own report was already confirmed. The emulator sends `PRE_GAME` as soon as the host's `replayGame` arrives, about 35 ms after `POST_GAME`, so over a VPN it can reach the guest before that confirmation.
 
-Not verified in game: the emulator's reply.
+Not verified in game: the emulator's reply with two players.
 
 ## DLC (2026-11-24)
 
