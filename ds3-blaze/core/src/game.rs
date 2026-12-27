@@ -220,6 +220,8 @@ struct GamePlayer {
     joined: u64,
     /// How the member entered the game.
     reason: SetupReason,
+    /// Id of the last round the member has reported on.
+    reported_round: Option<u64>,
 }
 
 impl GamePlayer {
@@ -239,6 +241,7 @@ impl GamePlayer {
             attributes: Vec::new(),
             joined,
             reason,
+            reported_round: None,
         }
     }
 
@@ -276,6 +279,8 @@ pub struct Game {
     seed: u32,
     /// Id of the round being played (`GSID`, `GRID`), under which its report is filed.
     reporting_id: u64,
+    /// Whether the host has asked for a new round that has not started yet.
+    replay_held: bool,
     players: Vec<GamePlayer>,
 }
 
@@ -292,6 +297,16 @@ impl Game {
 
     fn member(&self, player_id: u32) -> Option<&GamePlayer> {
         self.players.iter().find(|m| m.player.id == player_id)
+    }
+
+    /// Returns whether every guest connected to the mesh has reported on the
+    /// current round.
+    fn guests_reported(&self) -> bool {
+        self.players
+            .iter()
+            .skip(1)
+            .filter(|m| m.state == PLAYER_ACTIVE_CONNECTED)
+            .all(|m| m.reported_round == Some(self.reporting_id))
     }
 
     /// Returns the number of slots of every type (`PCAP`), at least one.
@@ -357,6 +372,24 @@ pub struct JoinTicket {
     /// Join time of the membership (`GamePlayer::joined`); a later join of the
     /// same player to the same game carries a different one.
     joined: u64,
+}
+
+/// A finished round whose successor waits for the guests' reports, as
+/// [`Games::replay`] held it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldRound {
+    pub game_id: u32,
+    reporting_id: u64,
+}
+
+/// Outcome of [`Games::replay`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Replay {
+    /// The new round has started.
+    Started,
+    /// The new round waits for the guests' reports on the finished one.
+    Held(HeldRound),
+    UnknownGame,
 }
 
 /// A logged-in player that `lookupUsers` names.
@@ -463,6 +496,7 @@ impl Games {
             request,
             seed,
             reporting_id: self.new_reporting_id(),
+            replay_held: false,
             players: vec![host],
         };
         let setup = GameSetup {
@@ -774,19 +808,86 @@ impl Games {
         true
     }
 
-    /// Starts a new round of game `id`: returns it to `PRE_GAME` under a new
-    /// reporting id and queues both changes for its members; returns `false` for
-    /// an unknown game.
-    pub fn replay(&mut self, id: u32, out: &mut Outbox) -> bool {
+    /// Starts a new round of game `id` for its host, or holds it until every
+    /// connected guest has reported on the finished one.
+    ///
+    /// A held round starts through [`Games::report_round`], when the last awaited
+    /// guest leaves the game, or through [`Games::expire_hold`].
+    pub fn replay(&mut self, id: u32, out: &mut Outbox) -> Replay {
+        let Some(game) = self.games.get_mut(&id) else {
+            return Replay::UnknownGame;
+        };
+        // By its code, a guest's game that handles `POST_GAME` and the following
+        // `IN_GAME` in one frame loses the start of the round: it then ignores the
+        // host's restarts of the level, and the host waits for its answer without
+        // end. The report shows that the guest's game has handled `POST_GAME`.
+        game.replay_held = true;
+        let held = HeldRound {
+            game_id: id,
+            reporting_id: game.reporting_id,
+        };
+        if self.start_reported_round(id, out) {
+            Replay::Started
+        } else {
+            Replay::Held(held)
+        }
+    }
+
+    /// Records player `player_id`'s report on round `reporting_id` and returns the
+    /// id of the game whose held round it starts, if any.
+    pub fn report_round(
+        &mut self,
+        player_id: u32,
+        reporting_id: u64,
+        out: &mut Outbox,
+    ) -> Option<u32> {
+        let game = self
+            .games
+            .values_mut()
+            .find(|game| game.reporting_id == reporting_id)?;
+        let member = game.players.iter_mut().find(|m| m.player.id == player_id)?;
+        member.reported_round = Some(reporting_id);
+        let id = game.id;
+        self.start_reported_round(id, out).then_some(id)
+    }
+
+    /// Starts the round `held` waits for without the missing reports; returns
+    /// `false` when it has already started or its game is gone.
+    pub fn expire_hold(&mut self, held: &HeldRound, out: &mut Outbox) -> bool {
+        let waiting = self
+            .games
+            .get(&held.game_id)
+            .is_some_and(|game| game.replay_held && game.reporting_id == held.reporting_id);
+        if waiting {
+            self.start_round(held.game_id, out);
+        }
+        waiting
+    }
+
+    /// Starts the held round of game `id` if no guest's report is missing and
+    /// returns whether it did.
+    fn start_reported_round(&mut self, id: u32, out: &mut Outbox) -> bool {
+        let ready = self
+            .games
+            .get(&id)
+            .is_some_and(|game| game.replay_held && game.guests_reported());
+        if ready {
+            self.start_round(id, out);
+        }
+        ready
+    }
+
+    /// Returns game `id` to `PRE_GAME` under a new reporting id and queues both
+    /// changes for its members.
+    fn start_round(&mut self, id: u32, out: &mut Outbox) {
         // The state change alone is not enough: the host's game then leaves the
         // room in `PRE_GAME` instead of moving it to `IN_GAME`.
-        if !self.advance_state(id, STATE_PRE_GAME, out) {
-            return false;
-        }
+        self.advance_state(id, STATE_PRE_GAME, out);
         let reporting_id = self.new_reporting_id();
         let Some(game) = self.games.get_mut(&id) else {
-            return false;
+            return;
         };
+        game.replay_held = false;
         game.reporting_id = reporting_id;
         game.notify_all(
             out,
@@ -796,7 +897,6 @@ impl Games {
                 reporting_id,
             },
         );
-        true
     }
 
     /// Sets the settings of game `id` and queues the change for its members;
@@ -936,7 +1036,7 @@ impl Games {
     /// Every member including the removed one receives `PlayerRemoved`, and the
     /// removed one its session update. When the host leaves, the remaining members
     /// receive `GameRemoved` and their session updates and the game is deleted, as
-    /// it is once empty.
+    /// it is once empty. A round held for the removed player's report starts.
     pub fn remove_player(&mut self, id: u32, player_id: u32, reason: u8, out: &mut Outbox) -> bool {
         let Some(game) = self.games.get_mut(&id) else {
             return false;
@@ -957,6 +1057,8 @@ impl Games {
         let destroy = index == 0 || game.players.is_empty();
         if destroy {
             self.destroy(id, DESTROY_REASON_HOST_LEAVING, out);
+        } else {
+            self.start_reported_round(id, out);
         }
         self.queue_session_update(player_id, out);
         true
@@ -1579,7 +1681,7 @@ mod tests {
     fn replay_starts_the_round_for_every_member() {
         let (mut games, ticket, host) = host_and_guest();
         let mut out = Outbox::default();
-        assert!(games.replay(ticket.game_id, &mut out));
+        assert_eq!(games.replay(ticket.game_id, &mut out), Replay::Started);
         for player_id in [host, ticket.player_id] {
             assert_eq!(
                 received(&games, &out, player_id),
@@ -1591,10 +1693,115 @@ mod tests {
         }
     }
 
+    /// Game state after a round has ended (`POST_GAME`).
+    const STATE_POST_GAME: u8 = 0x4;
+
+    /// Notifications that start a round.
+    const ROUND_START: [(u16, u16); 2] = [
+        (gm::COMPONENT, gm::GAME_STATE_CHANGE),
+        (gm::COMPONENT, gm::GAME_REPORTING_ID_CHANGE),
+    ];
+
+    /// Returns [`host_and_guest`] with the guest's join completed and the game in
+    /// `POST_GAME`, and the id of the round just finished.
+    fn finished_round() -> (Games, JoinTicket, u32, u64) {
+        let (mut games, ticket, host) = host_and_guest();
+        let mut out = Outbox::default();
+        let link = MeshLink {
+            player_id: ticket.player_id,
+            status: LINK_CONNECTED,
+        };
+        games.update_mesh(ticket.game_id, host, &[link], &mut out);
+        games.advance_state(ticket.game_id, STATE_POST_GAME, &mut out);
+        let round = games.games[&ticket.game_id].reporting_id;
+        (games, ticket, host, round)
+    }
+
+    /// Replays `game_id` and returns the round it holds.
+    fn hold(games: &mut Games, game_id: u32) -> HeldRound {
+        let mut out = Outbox::default();
+        let Replay::Held(held) = games.replay(game_id, &mut out) else {
+            panic!("the round is not held");
+        };
+        assert!(out.0.is_empty());
+        held
+    }
+
+    #[test]
+    fn held_round_starts_with_the_guest_report() {
+        let (mut games, ticket, host, round) = finished_round();
+        hold(&mut games, ticket.game_id);
+
+        let mut out = Outbox::default();
+        assert_eq!(games.report_round(host, round, &mut out), None);
+        assert!(out.0.is_empty());
+
+        let started = games.report_round(ticket.player_id, round, &mut out);
+        assert_eq!(started, Some(ticket.game_id));
+        for player_id in [host, ticket.player_id] {
+            assert_eq!(received(&games, &out, player_id), ROUND_START);
+        }
+    }
+
+    #[test]
+    fn guest_report_ahead_of_the_replay_counts() {
+        let (mut games, ticket, _, round) = finished_round();
+        let mut out = Outbox::default();
+        assert_eq!(games.report_round(ticket.player_id, round, &mut out), None);
+        assert!(out.0.is_empty());
+        assert_eq!(games.replay(ticket.game_id, &mut out), Replay::Started);
+    }
+
+    #[test]
+    fn report_on_an_earlier_round_does_not_start_the_next() {
+        let (mut games, ticket, _, first) = finished_round();
+        let mut out = Outbox::default();
+        games.report_round(ticket.player_id, first, &mut out);
+        games.replay(ticket.game_id, &mut out);
+        games.advance_state(ticket.game_id, STATE_POST_GAME, &mut out);
+
+        hold(&mut games, ticket.game_id);
+        let mut out = Outbox::default();
+        assert_eq!(games.report_round(ticket.player_id, first, &mut out), None);
+        assert!(out.0.is_empty());
+    }
+
+    #[test]
+    fn held_round_starts_when_the_awaited_guest_leaves() {
+        let (mut games, ticket, host, _) = finished_round();
+        hold(&mut games, ticket.game_id);
+        let mut out = Outbox::default();
+        games.leave_all(ticket.player_id, &mut out);
+        let to_host = received(&games, &out, host);
+        assert_eq!(to_host[0], (gm::COMPONENT, gm::PLAYER_REMOVED));
+        assert_eq!(to_host[1..], ROUND_START);
+    }
+
+    #[test]
+    fn held_round_expires_once() {
+        let (mut games, ticket, host, _) = finished_round();
+        let held = hold(&mut games, ticket.game_id);
+        let mut out = Outbox::default();
+        assert!(games.expire_hold(&held, &mut out));
+        assert_eq!(received(&games, &out, host), ROUND_START);
+        assert!(!games.expire_hold(&held, &mut out));
+    }
+
+    #[test]
+    fn hold_does_not_expire_a_later_round() {
+        let (mut games, ticket, _, round) = finished_round();
+        let first = hold(&mut games, ticket.game_id);
+        let mut out = Outbox::default();
+        games.report_round(ticket.player_id, round, &mut out);
+        games.advance_state(ticket.game_id, STATE_POST_GAME, &mut out);
+        hold(&mut games, ticket.game_id);
+        assert!(!games.expire_hold(&first, &mut out));
+    }
+
     #[test]
     fn replay_of_an_unknown_game_changes_nothing() {
         let mut out = Outbox::default();
-        assert!(!Games::default().replay(1, &mut out));
+        assert_eq!(Games::default().replay(1, &mut out), Replay::UnknownGame);
         assert!(out.0.is_empty());
     }
 

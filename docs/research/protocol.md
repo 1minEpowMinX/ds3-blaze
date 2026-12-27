@@ -75,11 +75,20 @@ The references are rooms on EA's servers: two solo ones (proxy logs `ds3-blaze-2
 - **EA's reply to `replayGame`.** After the empty response, both players get `GameStateChange` to `PRE_GAME` (`0x82`) and `GameReportingIDChange` (`GID` and a new `GRID`). The next round's reports carry that id; the first round's id is the `GSID` of the room's `GameSetup`. Whether the host's `GameReportSubmitted` comes before or after these two varies. EA also sends session updates around them, which the emulator leaves out.
 - **The game's answer.** 34 to 60 ms later the host's game sends `advanceGameState` with `IN_GAME` (`0x83`), which reaches the guest as a `GameStateChange`.
 - **Parts of the reply.** With `GameStateChange` alone the game sends nothing further and the room stays in `PRE_GAME`. Which of the other two notifications the game waits for is unknown.
-- **Handling.** `Games::replay` in `core/src/game.rs` starts the round for every member, and the session in `core/src/blaze.rs` confirms each report to its sender under the id the report names. `replayGame` from anyone but the host is refused.
+- **Handling.** `Games::replay` in `core/src/game.rs` starts the round for every member once each connected guest has reported on the finished one, or after `REPORT_TIMEOUT` in `core/src/blaze.rs`, and the session in `core/src/blaze.rs` confirms each report to its sender under the id the report names. `replayGame` from anyone but the host is refused.
 - **In game.** In a solo run on the emulator (2026-12-27, two rooms), the host's game answered the reply with `IN_GAME` at 4 of 4 new restore points, 66 to 67 ms later, and each report carried the current round's id.
-- **Timing for the guest.** On EA the guest got `PRE_GAME` 0.7 to 1.2 s after `POST_GAME`, when its own report was already confirmed. The emulator sends `PRE_GAME` as soon as the host's `replayGame` arrives, about 35 ms after `POST_GAME`, so over a VPN it can reach the guest before that confirmation.
+- **Timing for the guest.** On EA the guest got `PRE_GAME` 0.7 to 1.2 s after `POST_GAME`, when its own report was already confirmed. The emulator keeps the same order: a guest's report starts the held round right after its confirmation.
 
-Not verified in game: the emulator's reply with two players.
+### Why the level restart hangs without it
+
+The game's code, read from the memory of a running game on 2026-12-27, shows how the round and a full death depend on each other.
+
+- **Restart of the level.** When both players are dead, the host's game sends the guest `RPC_EndRoundCommand` over the peer-to-peer link and waits for `RPC_EndRoundResponse`. No timeout was found. A guest who leaves is no longer waited for.
+- **Change of round.** At a new restore point both games enter a state that only the change to `IN_GAME` ends. In that state the game neither restarts the level nor answers `RPC_EndRoundCommand`. Entering it clears the mark that `IN_GAME` has arrived.
+- **Room left in `POST_GAME`.** The host's game never leaves that state, so the next full death loads without end. Confirmed in a solo run on 0.3.0 (2026-12-27): one new restore point, then a death.
+- **Round started too soon.** With `PRE_GAME` sent on `replayGame` at once, a two-player run (2026-12-27) hung on a full death with the room in `IN_GAME`, and the host's game went on when the guest left. The guest had been sent `IN_GAME` 101 ms after `POST_GAME` on a link with a round trip of about 0.3 s. If its game handles both in one frame, the mark is set and then cleared, and the guest stays in the state. This is inferred from the code and not observed.
+
+Not verified in game: two players with the round held for the guest's report.
 
 ## DLC (2026-11-24)
 
