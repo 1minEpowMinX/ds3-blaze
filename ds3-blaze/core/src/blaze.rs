@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tdf::prelude::{TdfDeserializeOwned, TdfDeserializer, TdfSerialize};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use tokio_util::codec::Framed;
@@ -120,7 +120,7 @@ pub async fn serve(
     }
     let next_id = Arc::new(AtomicU32::new(1));
     loop {
-        let (tcp, peer) = listener.accept().await?;
+        let (tcp, peer) = accept_client(&listener).await?;
         if !accept(&config, peer_ipv4(peer)) {
             log!("blaze", "{peer}: refused, address not listed");
             continue;
@@ -134,6 +134,18 @@ pub async fn serve(
             stop.clone(),
         )));
     }
+}
+
+/// Accepts the next connection on `listener`, with its small writes sent at once.
+async fn accept_client(listener: &TcpListener) -> std::io::Result<(TcpStream, SocketAddr)> {
+    let (tcp, peer) = listener.accept().await?;
+    // Nagle's algorithm holds a small write until the client acknowledges the one
+    // before. On a slow link that joins notifications sent far apart, and the game
+    // handles everything that arrives together in one frame.
+    if let Err(err) = tcp.set_nodelay(true) {
+        log!("blaze", "{peer}: small writes may be delayed: {err}");
+    }
+    Ok((tcp, peer))
 }
 
 /// Announces a connection from `ip` with [`Event::Connection`], then returns
@@ -1566,6 +1578,16 @@ mod tests {
         assert_eq!(read(&state, |r| r.tag::<u8>(b"GSTA")), Some(0x82));
         let reporting_id = client.next_frame().await;
         assert_eq!(reporting_id.header.command, gm::GAME_REPORTING_ID_CHANGE);
+    }
+
+    #[tokio::test]
+    async fn accepted_connections_send_small_writes_at_once() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (tcp, _) = accept_client(&listener).await.unwrap();
+        assert!(tcp.nodelay().unwrap());
     }
 
     #[tokio::test]
