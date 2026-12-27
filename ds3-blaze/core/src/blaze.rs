@@ -1123,10 +1123,12 @@ const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Time a new round waits for the guests' reports on the finished one before it
 /// starts without them.
-// A late start costs little: a full death in between restarts the level once the
-// round starts. A guest's report over a VPN takes under a second, and several
-// when TCP has to resend it.
-const REPORT_TIMEOUT: Duration = Duration::from_secs(10);
+// A guest whose game stands still, or whose link is down, for longer than this
+// loses the start of the round. With the wait no shorter than the idle timeout
+// such a guest is removed first, which starts the round. Waiting does not harm the
+// host's game: it plays on, and a full death restarts the level once the round
+// starts.
+const REPORT_TIMEOUT: Duration = IDLE_TIMEOUT;
 
 /// Silence after which a session is closed and its player removed from games:
 /// four ping periods.
@@ -1613,16 +1615,42 @@ mod tests {
         expect_round_start(&mut host).await;
     }
 
+    /// Lets `time` pass while each of `clients` keeps pinging, and checks that
+    /// none of them is sent anything else.
+    async fn wait_pinging(clients: &mut [&mut Client], time: Duration) {
+        let until = tokio::time::Instant::now() + time;
+        while tokio::time::Instant::now() < until {
+            let rest = until - tokio::time::Instant::now();
+            tokio::time::sleep(rest.min(models::PING_PERIOD)).await;
+            for client in clients.iter_mut() {
+                client.expect_nothing_queued().await;
+            }
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn replayed_round_starts_without_the_guest_report_after_the_timeout() {
         let (mut host, mut guest, id) = finished_round_with_guest().await;
         host.call(gm::COMPONENT, gm::REPLAY_GAME, GameId(id)).await;
-        tokio::time::sleep(REPORT_TIMEOUT - Duration::from_secs(1)).await;
-        host.expect_nothing_queued().await;
-        guest.expect_nothing_queued().await;
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        let second = Duration::from_secs(1);
+        wait_pinging(&mut [&mut host, &mut guest], REPORT_TIMEOUT - second).await;
+        tokio::time::sleep(second).await;
         expect_round_start(&mut host).await;
         expect_round_start(&mut guest).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn held_round_outlasts_a_silent_guest() {
+        let (mut host, _guest, id) = finished_round_with_guest().await;
+        let second = Duration::from_secs(1);
+        // The guest's last message comes ahead of the replay.
+        tokio::time::sleep(second).await;
+        host.call(gm::COMPONENT, gm::REPLAY_GAME, GameId(id)).await;
+        wait_pinging(&mut [&mut host], IDLE_TIMEOUT - 2 * second).await;
+        tokio::time::sleep(second).await;
+        let removed = host.next_frame().await;
+        assert_eq!(removed.header.command, gm::PLAYER_REMOVED);
+        expect_round_start(&mut host).await;
     }
 
     #[tokio::test]
