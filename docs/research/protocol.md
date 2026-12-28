@@ -95,14 +95,15 @@ On 2026-12-27 the same code was run in an emulator, with the network, the clock 
 - **Waiting for the report.** The guest's game submits its report while it handles `POST_GAME` and moves on before it reads again, so a round that starts after the report is not missed: 340 of 340 runs, down to a 1 ms round trip.
 - **Giving up on the report.** A guest whose game stands still for longer than the server waits misses the start of the round. In about six hours of logged two-player play the longest late ping of a guest was 7.3 s late, and every game reported on every round, 31 of 31, within 0.84 s. The wait is therefore as long as the server keeps a silent player (`REPORT_TIMEOUT` in `core/src/blaze.rs`), so that such a guest is removed first.
 - **What the wait costs the host.** Nothing in this state runs out of time: after 120 s the host's game still went on with `IN_GAME`, and a full death in between restarted the level then.
-- **Left over.** A guest that is still loading the level when both states arrive also misses the start of the round, whatever the server waits for, because it reports while loading. Whether this can happen in play is unknown.
+- **Left over.** A guest that is still loading the level when both states arrive also misses the start of the round, whatever the server waits for, because it reports while loading. It has not been seen in play.
 
 On 2026-12-28 both cases were played by two accounts on two PCs, with the guest's traffic delayed to a round trip of about 0.37 s.
 
 - **Every second round.** When the two states arrive together, the first such round leaves the guest in the state and the next one takes it out again. In the emulator a full death after round 1, 3 or 5 was never answered and after round 2, 4 or 6 always. In game, with `PRE_GAME` sent at once, a room hung on a full death after its fifth new restore point and restarted the level normally after the fourth. The number of new restore points in the room decides, not the place in the game: the point that was fourth there had hung the run of 2026-12-27, where it was the first.
 - **Round held for the report.** From the same save as on 2026-12-27, a full death after the first new restore point restarted the level normally. The guest's report came 371 ms after `POST_GAME`, one round trip instead of the two seen before, and the new round started on it.
+- **First restore point of a new level.** In the same room a full death after the next new restore point, the first of a new level, also restarted the level normally. The guest reported after 371 ms again.
 
-Not verified in game: a full death after the first restore point of a new level with the round held for the guest's report.
+Not verified: that a guest can never still be loading when the round changes. No run showed it, and the order of loading was not read in the game's code.
 
 ## DLC (2026-11-24)
 
