@@ -57,7 +57,7 @@ Both players extract the archive into an empty folder of its own, outside the ga
 [*]Names in game are the ones typed in the window, not your EA profile's. The host can rename a guest in the list of players.[/*]
 [/list]
 [size=6][b]Privacy[/b][/size]
-The window writes a log to the [i]logs[/i] folder next to it, showing how far each player got. Logs contain friend lists and IP addresses: if you attach one to a bug report, send it privately rather than posting it.
+The window writes a log to the [i]logs[/i] folder next to it, showing how far each player got. Logs contain the players' nicknames and IP addresses, and those written by versions up to 0.3.0 also the friend lists: if you attach one to a bug report, send it privately rather than posting it.
 
 When you join, the game sends the host's server the EA login token it got from the EA App. ds3-blaze ignores it and leaves it out of the logs, but it reaches the host's PC, so join only a host you trust.
 

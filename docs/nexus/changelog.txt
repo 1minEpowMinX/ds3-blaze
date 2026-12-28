@@ -1,3 +1,11 @@
+0.3.1
+-----------
+Fixed the infinite loading screen after both players die. Only the host has to update for it.
+Fixed the firewall rule for a folder with non-English letters in its path; Fix it no longer comes back after every run.
+Room updates are no longer held back on a high ping.
+Logs no longer hold EA App friend lists or hardware ids.
+Full list of changes: https://github.com/1minEpowMinX/ds3-blaze/releases/tag/v0.3.1
+
 0.3.0
 -----------
 Players behind one router can now play without a VPN, over their local network. Going back to the start screen keeps the chosen address.
