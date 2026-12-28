@@ -65,6 +65,53 @@ The protocol test (`ds3-blaze/diag/tests/protocol`) exercises all of this with a
 - **Identifier.** The game's `bigfile0.viv` holds the list of levels in plain text: `/MAPNAME` opens a level, and each line of its `/CHECKPOINT` section is a restore point's name and identifier, up to `/LEVELEND`. Debug levels after the campaign's list some identifiers again. The identifier of a room not yet started, `_0000000_0000000_v3` after one letter, is not listed.
 - **Finding the list.** The archive starts with `BIGH`, a size, the number of entries and the header's size, followed by one entry per file: offset, length and name hash, the numbers big-endian. `core/src/levels.rs` names the list's hash.
 
+## A new round at each new restore point (2026-12-25)
+
+When a room saves a new restore point, the host's game moves it to `POST_GAME` (`advanceGameState`, `GSTA 4`) and sends `submitTrustedEndGameReport` and `replayGame` (`GID`) without waiting for a response. The guest's game sends its own `submitTrustedEndGameReport` when it gets the change to `POST_GAME`, and never `replayGame`. On EA's servers this happens at every new restore point. When the server answers `replayGame` with an empty response alone, it happens once per room and the room stays in `POST_GAME`.
+
+The references are rooms on EA's servers: two solo ones (proxy logs `ds3-blaze-20261225-112357.log` and `ds3-blaze-20261225-124208.log`) and one with two players (`ds3-blaze-20261225-143725.log` of the guest, `ds3-blaze-20261225-234802.log` of the host). The logs contain account data and must not be published.
+
+- **EA's reply to a report.** Each player gets an empty response to their own report, then `GameReportSubmitted` (`EROR 0`, `FNL 1`, the finished round's id in `GRID` and `GHID`). The other player's report brings them nothing.
+- **EA's reply to `replayGame`.** After the empty response, both players get `GameStateChange` to `PRE_GAME` (`0x82`) and `GameReportingIDChange` (`GID` and a new `GRID`). The next round's reports carry that id; the first round's id is the `GSID` of the room's `GameSetup`. Whether the host's `GameReportSubmitted` comes before or after these two varies. EA also sends session updates around them, which the emulator leaves out.
+- **The game's answer.** 34 to 60 ms later the host's game sends `advanceGameState` with `IN_GAME` (`0x83`), which reaches the guest as a `GameStateChange`.
+- **Parts of the reply.** With `GameStateChange` alone the game sends nothing further and the room stays in `PRE_GAME`. Which of the other two notifications the game waits for is unknown.
+- **Handling.** `Games::replay` in `core/src/game.rs` starts the round for every member once each connected guest has reported on the finished one, or after `REPORT_TIMEOUT` in `core/src/blaze.rs`, and the session in `core/src/blaze.rs` confirms each report to its sender under the id the report names. `replayGame` from anyone but the host is refused.
+- **In game.** In a solo run on the emulator (2026-12-27, two rooms), the host's game answered the reply with `IN_GAME` at 4 of 4 new restore points, 66 to 67 ms later, and each report carried the current round's id.
+- **Timing for the guest.** On EA the guest got `PRE_GAME` 0.7 to 1.2 s after `POST_GAME`, when its own report was already confirmed. The emulator keeps the same order: a guest's report starts the held round right after its confirmation.
+
+### Why the level restart hangs without it
+
+The game's code, read from the memory of a running game on 2026-12-27, shows how the round and a full death depend on each other.
+
+- **Restart of the level.** When both players are dead, the host's game sends the guest `RPC_EndRoundCommand` over the peer-to-peer link and waits for `RPC_EndRoundResponse`. No timeout was found. A guest who leaves is no longer waited for.
+- **Change of round.** At a new restore point both games enter a state that only the change to `IN_GAME` ends. In that state the game neither restarts the level nor answers `RPC_EndRoundCommand`. Entering it clears the mark that `IN_GAME` has arrived.
+- **Room left in `POST_GAME`.** The host's game never leaves that state, so the next full death loads without end. Confirmed in a solo run on 0.3.0 (2026-12-27): one new restore point, then a death.
+- **Round started too soon.** With `PRE_GAME` sent on `replayGame` at once, a two-player run (2026-12-27) hung on a full death with the room in `IN_GAME`, and the host's game went on when the guest left. The guest had been sent `IN_GAME` 101 ms after `POST_GAME` on a link with a round trip of about 0.3 s. If its game handles both in one frame, the mark is set and then cleared, and the guest stays in the state.
+
+On 2026-12-27 the same code was run in an emulator, with the network, the clock and the level loading scripted.
+
+- **One frame.** The game reads the server's messages at most once per 30 ms and handles everything that has arrived. A guest misses the start of the round always when the two states arrive together, sometimes when they are up to about 30 ms apart, and never at 40 ms or more.
+- **Why they arrived together.** The server's sockets had Nagle's algorithm on, which holds a small write until the one before is acknowledged. The change of `GAME_CHECKPOINT` had gone out 32 ms before `POST_GAME`. Replaying the logged write times over a link with a 324 ms round trip gave one segment for both states, 4 of 4 times; at 100 ms and below `IN_GAME` came on its own (measured between Linux sockets). The server now sends small writes at once.
+- **Waiting for the report.** The guest's game submits its report while it handles `POST_GAME` and moves on before it reads again, so a round that starts after the report is not missed: 340 of 340 runs, down to a 1 ms round trip.
+- **Giving up on the report.** A guest whose game stands still for longer than the server waits misses the start of the round. In about six hours of logged two-player play the longest late ping of a guest was 7.3 s late, and every game reported on every round, 31 of 31, within 0.84 s. The wait is therefore as long as the server keeps a silent player (`REPORT_TIMEOUT` in `core/src/blaze.rs`), so that such a guest is removed first.
+- **What the wait costs the host.** Nothing in this state runs out of time: after 120 s the host's game still went on with `IN_GAME`, and a full death in between restarted the level then.
+- **Left over.** A guest that is still loading the level when the new round starts also misses its start, whatever the server waits for, because it reports while loading. It has not been seen in play; the order of loading below leaves little room for it.
+
+On 2026-12-28 both cases were played by two accounts on two PCs, with the guest's traffic delayed to a round trip of about 0.37 s.
+
+- **Every second round.** When the two states arrive together, the first such round leaves the guest in the state and the next one takes it out again. In the emulator a full death after round 1, 3 or 5 was never answered and after round 2, 4 or 6 always. In game, with `PRE_GAME` sent at once, a room hung on a full death after its fifth new restore point and restarted the level normally after the fourth. The number of new restore points in the room decides, not the place in the game: the point that was fourth there had hung the run of 2026-12-27, where it was the first.
+- **Round held for the report.** From the same save as on 2026-12-27, a full death after the first new restore point restarted the level normally. The guest's report came 371 ms after `POST_GAME`, one round trip instead of the two seen before, and the new round started on it.
+- **First restore point of a new level.** In the same room a full death after the next new restore point, the first of a new level, also restarted the level normally. The guest reported after 371 ms again.
+
+The order of loading was read in the game's code on 2026-12-28.
+
+- **The host waits for the guest.** Both games stay in the last steps of loading until the characters of all players in the room exist. Each game creates its own character, after its level data has loaded, so the host does not start playing while the guest is still loading that data.
+- **The guest waits for the host.** The host's game then gives a permission to start, which reaches the guest over the peer-to-peer link. The guest therefore finishes loading after the host, by at least the delivery of that permission.
+- **When the round can change.** Only the host's game changes the round, and only once it is playing. While a player is still joining, a new restore point restarts the level instead.
+- **How late the guest may be.** In the emulator a guest that finished loading after `POST_GAME` but before its report had made the round trip did not miss the round. Up to a round trip of 20 ms the limit was between 10 and 50 ms after `POST_GAME`, at 100 ms about 100 ms, at 370 ms between 350 and 500 ms. The lag from the permission alone is about half a round trip, counted from the moment the host starts playing.
+
+So the round is missed only if the host reaches a new restore point right after the level starts and the guest at that moment is still loading for longer than that limit. The game does not rule this out: the guest does not tell the host that it has finished, and nothing found in the code bounds how long it goes on loading after its character appears.
+
 ## DLC (2026-11-24)
 
 The server does not report DLC ownership; the online pass is the only entitlement the game needs from Blaze.

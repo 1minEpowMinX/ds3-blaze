@@ -5,8 +5,8 @@
 //! empty response, so a client run shows which commands still need one.
 
 use crate::components::{
-    association_lists as assoc, authentication as auth, game_manager as gm, user_sessions as us,
-    util,
+    association_lists as assoc, authentication as auth, game_manager as gm, game_reporting as gr,
+    user_sessions as us, util,
 };
 use crate::event::{self, Event};
 use crate::fire::{FireCodec, Frame, FrameType};
@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tdf::prelude::{TdfDeserializeOwned, TdfDeserializer, TdfSerialize};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use tokio_util::codec::Framed;
@@ -120,7 +120,7 @@ pub async fn serve(
     }
     let next_id = Arc::new(AtomicU32::new(1));
     loop {
-        let (tcp, peer) = listener.accept().await?;
+        let (tcp, peer) = accept_client(&listener).await?;
         if !accept(&config, peer_ipv4(peer)) {
             log!("blaze", "{peer}: refused, address not listed");
             continue;
@@ -134,6 +134,18 @@ pub async fn serve(
             stop.clone(),
         )));
     }
+}
+
+/// Accepts the next connection on `listener`, with its small writes sent at once.
+async fn accept_client(listener: &TcpListener) -> std::io::Result<(TcpStream, SocketAddr)> {
+    let (tcp, peer) = listener.accept().await?;
+    // Nagle's algorithm holds a small write until the client acknowledges the one
+    // before. On a slow link that joins notifications sent far apart, and the game
+    // handles everything that arrives together in one frame.
+    if let Err(err) = tcp.set_nodelay(true) {
+        log!("blaze", "{peer}: small writes may be delayed: {err}");
+    }
+    Ok((tcp, peer))
 }
 
 /// Announces a connection from `ip` with [`Event::Connection`], then returns
@@ -566,6 +578,53 @@ impl Session {
                 );
                 Frame::response_empty(h)
             }
+            (gm::COMPONENT, gm::REPLAY_GAME) => {
+                let id = read(frame, |r| r.tag::<u32>(b"GID")).unwrap_or_default();
+                let replay = lock_games(&self.config).replay(id, &mut self.outbox);
+                match replay {
+                    game::Replay::Started => log!(&self.tag, "replayGame game {id}: new round"),
+                    game::Replay::Held(held) => {
+                        log!(
+                            &self.tag,
+                            "replayGame game {id}: new round waits for the guests' reports"
+                        );
+                        watch_hold(self.config.clone(), self.tag.clone(), held);
+                    }
+                    game::Replay::UnknownGame => {
+                        log!(&self.tag, "replayGame game {id}{}", unknown_suffix(false));
+                    }
+                }
+                Frame::response_empty(h)
+            }
+            (gr::COMPONENT, gr::SUBMIT_TRUSTED_END_GAME_REPORT) => {
+                // The id comes from the report, not from the game: a guest's report
+                // can arrive after the host's `replayGame` has changed the game's.
+                match read(frame, |r| r.tag::<u64>(b"GRID")) {
+                    Some(reporting_id) => {
+                        log!(&self.tag, "end-game report of round {reporting_id}");
+                        self.outbox.push(
+                            &self.tx,
+                            Frame::notify(
+                                gr::COMPONENT,
+                                gr::GAME_REPORT_SUBMITTED,
+                                game::ReportSubmitted { reporting_id },
+                            ),
+                        );
+                        let started = self.player.as_ref().and_then(|player| {
+                            lock_games(&self.config).report_round(
+                                player.id,
+                                reporting_id,
+                                &mut self.outbox,
+                            )
+                        });
+                        if let Some(id) = started {
+                            log!(&self.tag, "game {id}: all guests reported, new round");
+                        }
+                    }
+                    None => log!(&self.tag, "submitTrustedEndGameReport body not understood"),
+                }
+                Frame::response_empty(h)
+            }
             (gm::COMPONENT, gm::SET_GAME_SETTINGS) => {
                 let id = read(frame, |r| r.tag::<u32>(b"GID")).unwrap_or_default();
                 let settings = read(frame, |r| r.tag::<u16>(b"GSET")).unwrap_or_default();
@@ -754,6 +813,7 @@ impl Session {
         }
         let target = match h.command {
             gm::ADVANCE_GAME_STATE
+            | gm::REPLAY_GAME
             | gm::SET_GAME_SETTINGS
             | gm::SET_GAME_ATTRIBUTES
             | gm::DESTROY_GAME => None,
@@ -1035,11 +1095,40 @@ fn watch_join(config: Arc<Config>, tag: String, ticket: game::JoinTicket) {
     });
 }
 
+/// Starts the round `held` waits for once [`REPORT_TIMEOUT`] has passed, unless
+/// it has started by then.
+fn watch_hold(config: Arc<Config>, tag: String, held: game::HeldRound) {
+    tokio::spawn(async move {
+        tokio::time::sleep(REPORT_TIMEOUT).await;
+        let mut out = Outbox::default();
+        let expired = lock_games(&config).expire_hold(&held, &mut out);
+        out.flush();
+        if expired {
+            event::changed();
+            log!(
+                &tag,
+                "game {}: new round without every guest's report after {} s",
+                held.game_id,
+                REPORT_TIMEOUT.as_secs()
+            );
+        }
+    });
+}
+
 /// Time a new member has to report a connected mesh link before it is removed.
 ///
 /// In two-PC runs the link comes up within a second of the join; a member still
 /// connecting after this long holds a slot that a working player cannot take.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Time a new round waits for the guests' reports on the finished one before it
+/// starts without them.
+// A guest whose game stands still, or whose link is down, for longer than this
+// loses the start of the round. With the wait no shorter than the idle timeout
+// such a guest is removed first, which starts the round. Waiting does not harm the
+// host's game: it plays on, and a full death restarts the level once the round
+// starts.
+const REPORT_TIMEOUT: Duration = IDLE_TIMEOUT;
 
 /// Silence after which a session is closed and its player removed from games:
 /// four ping periods.
@@ -1152,6 +1241,27 @@ mod tests {
                     return frame;
                 }
             }
+        }
+
+        /// Returns the next frame from the server.
+        async fn next_frame(&mut self) -> Frame {
+            tokio::time::timeout(Duration::from_secs(5), self.framed.next())
+                .await
+                .expect("a frame follows")
+                .expect("frame")
+                .expect("frame")
+        }
+
+        /// Checks that the server sends nothing ahead of its reply to a new ping.
+        async fn expect_nothing_queued(&mut self) {
+            self.seq += 1;
+            let ping = Frame::request(self.seq, util::COMPONENT, util::PING, Empty);
+            self.framed.send(ping).await.expect("send");
+            let frame = self.next_frame().await;
+            assert_eq!(
+                (frame.header.component, frame.header.command),
+                (util::COMPONENT, util::PING)
+            );
         }
 
         /// Waits for the server to close the connection.
@@ -1294,5 +1404,268 @@ mod tests {
         let silent = tokio::time::Instant::now();
         client.closed().await;
         assert_eq!(silent.elapsed(), IDLE_TIMEOUT);
+    }
+
+    /// Request body naming a game.
+    struct GameId(u32);
+
+    impl TdfSerialize for GameId {
+        fn serialize<S: tdf::prelude::TdfSerializer>(&self, w: &mut S) {
+            w.tag_u32(b"GID", self.0);
+        }
+    }
+
+    /// `advanceGameState` body: a game and its new state.
+    struct AdvanceState(u32, u8);
+
+    impl TdfSerialize for AdvanceState {
+        fn serialize<S: tdf::prelude::TdfSerializer>(&self, w: &mut S) {
+            w.tag_u32(b"GID", self.0);
+            w.tag_u8(b"GSTA", self.1);
+        }
+    }
+
+    /// Game state `POST_GAME`.
+    const POST_GAME: u8 = 0x4;
+
+    /// Logs `host` in, creates its game, moves it to `POST_GAME` and returns the
+    /// game id.
+    async fn finished_game(host: &mut Client) -> u32 {
+        host.call(auth::COMPONENT, auth::SILENT_LOGIN, Empty).await;
+        let reply = host.call(gm::COMPONENT, gm::CREATE_GAME, Empty).await;
+        let id = read(&reply, |r| r.tag::<u32>(b"GID")).expect("game id");
+        host.call(
+            gm::COMPONENT,
+            gm::ADVANCE_GAME_STATE,
+            AdvanceState(id, POST_GAME),
+        )
+        .await;
+        id
+    }
+
+    #[tokio::test]
+    async fn replay_starts_a_new_round_after_its_response() {
+        let mut host = Client::connect();
+        let id = finished_game(&mut host).await;
+
+        let reply = host.call(gm::COMPONENT, gm::REPLAY_GAME, GameId(id)).await;
+        assert_eq!(reply.header.ty, FrameType::Response);
+
+        let state = host.next_frame().await;
+        assert_eq!(
+            (state.header.component, state.header.command),
+            (gm::COMPONENT, gm::GAME_STATE_CHANGE)
+        );
+        assert_eq!(read(&state, |r| r.tag::<u8>(b"GSTA")), Some(0x82));
+        let reporting_id = host.next_frame().await;
+        assert_eq!(
+            (reporting_id.header.component, reporting_id.header.command),
+            (gm::COMPONENT, gm::GAME_REPORTING_ID_CHANGE)
+        );
+        host.expect_nothing_queued().await;
+    }
+
+    /// `submitTrustedEndGameReport` body Dead Space 3 sends, with the player id 1
+    /// and a reporting id below 64, which TDF encodes in one byte.
+    struct EndGameReport(u8);
+
+    impl TdfSerialize for EndGameReport {
+        fn serialize<S: tdf::prelude::TdfSerializer>(&self, w: &mut S) {
+            assert!(self.0 < 64);
+            w.write_slice(&[
+                0x9a, 0xec, 0xe8, 0x00, 0x00, 0xc3, 0x2d, 0xb4, 0x07, 0x00, 0xcb, 0x0c, 0xb4, 0x03,
+                0x9e, 0x1b, 0x65, 0x07, 0x01, 0x9c, 0xc2, 0xa9, 0x92, 0x01, 0x9e, 0x1b, 0x65, 0x03,
+                0xc2, 0xce, 0x72, 0x05, 0x00, 0x03, 0x01, 0x01, 0x86, 0x3a, 0xec, 0x00, 0x00, 0x8e,
+                0xdc, 0x2c, 0x00, 0x02, 0x92, 0x9c, 0xed, 0x00, 0x09, 0x96, 0xcc, 0xf6, 0x00, 0x00,
+                0x97, 0x2a, 0xec, 0x00, 0x00, 0x97, 0x8a, 0xec, 0x00, 0x00, 0x9a, 0x1e, 0x25, 0x00,
+                0x00, 0xa2, 0xda, 0x24, 0x00, 0x00, 0xa2, 0xfc, 0xa4, 0x00, 0x00, 0xb6, 0xca, 0xec,
+                0x00, 0x00, 0xca, 0x5d, 0xa9, 0x00, 0x00, 0xcf, 0x4a, 0xec, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x9f, 0x2a, 0x64, 0x00, self.0, 0x9f, 0x4e, 0x70, 0x01, 0x0a, 0x44, 0x65,
+                0x61, 0x64, 0x53, 0x70, 0x61, 0x63, 0x65, 0x00, 0x00,
+            ]);
+        }
+    }
+
+    #[tokio::test]
+    async fn end_game_report_is_confirmed_after_its_response_to_its_sender_only() {
+        const REPORTED_ROUND: u8 = 5;
+        let config = Arc::new(config());
+        let mut reporter = Client::connect_to(&config, 1);
+        let mut other = Client::connect_to(&config, 2);
+        for client in [&mut reporter, &mut other] {
+            client
+                .call(auth::COMPONENT, auth::SILENT_LOGIN, Empty)
+                .await;
+            // The login's own notifications arrive ahead of this reply.
+            client.request(util::PING, Empty).await;
+        }
+
+        let reply = reporter
+            .call(
+                gr::COMPONENT,
+                gr::SUBMIT_TRUSTED_END_GAME_REPORT,
+                EndGameReport(REPORTED_ROUND),
+            )
+            .await;
+        assert_eq!(reply.header.ty, FrameType::Response);
+        assert!(reply.contents.is_empty());
+
+        let confirmed = reporter.next_frame().await;
+        assert_eq!(
+            (confirmed.header.component, confirmed.header.command),
+            (gr::COMPONENT, gr::GAME_REPORT_SUBMITTED)
+        );
+        assert_eq!(
+            read(&confirmed, |r| r.tag::<u64>(b"GRID")),
+            Some(u64::from(REPORTED_ROUND))
+        );
+        // EA's `GameReportSubmitted` body is 39 bytes, 16 of them its two 8-byte ids.
+        assert_eq!(confirmed.contents.len(), 39 - 16 + 2);
+        reporter.expect_nothing_queued().await;
+        other.expect_nothing_queued().await;
+    }
+
+    /// Reporting id of the first game a server creates.
+    const FIRST_ROUND: u8 = 1;
+
+    /// Logs a host and a guest in to a new server, joins them in a game in
+    /// `POST_GAME` and returns both with the game id.
+    async fn finished_round_with_guest() -> (Client, Client, u32) {
+        let config = Arc::new(config());
+        let mut host = Client::connect_to(&config, 1);
+        let mut guest = Client::connect_to(&config, 2);
+        for client in [&mut host, &mut guest] {
+            client
+                .call(auth::COMPONENT, auth::SILENT_LOGIN, Empty)
+                .await;
+            // The login's own notifications arrive ahead of this reply.
+            client.request(util::PING, Empty).await;
+        }
+        let player_id = |id| {
+            let sessions = snapshot(&config).sessions;
+            let session = sessions.iter().find(|s| s.id == id).expect("session");
+            session.player_id.expect("logged in")
+        };
+        let (host_id, guest_id) = (player_id(1), player_id(2));
+
+        let mut request = game::CreateGameRequest::read(&[]);
+        request.capacity = vec![2, 0];
+        let mut unsent = Outbox::default();
+        let mut games = lock_games(&config);
+        let id = games
+            .create(request, host_id, &mut unsent)
+            .expect("the host is logged in");
+        let joined = games.join(
+            id,
+            guest_id,
+            game::SLOT_PUBLIC_PARTICIPANT,
+            snapshot::SetupReason::Join,
+            &mut unsent,
+        );
+        assert!(joined.is_ok());
+        let connected = game::MeshLink {
+            player_id: guest_id,
+            status: 2,
+        };
+        games.update_mesh(id, host_id, &[connected], &mut unsent);
+        games.advance_state(id, POST_GAME, &mut unsent);
+        drop(games);
+        (host, guest, id)
+    }
+
+    /// Checks that the next two frames `client` receives start a round.
+    async fn expect_round_start(client: &mut Client) {
+        let state = client.next_frame().await;
+        assert_eq!(state.header.command, gm::GAME_STATE_CHANGE);
+        assert_eq!(read(&state, |r| r.tag::<u8>(b"GSTA")), Some(0x82));
+        let reporting_id = client.next_frame().await;
+        assert_eq!(reporting_id.header.command, gm::GAME_REPORTING_ID_CHANGE);
+    }
+
+    #[tokio::test]
+    async fn accepted_connections_send_small_writes_at_once() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (tcp, _) = accept_client(&listener).await.unwrap();
+        assert!(tcp.nodelay().unwrap());
+    }
+
+    #[tokio::test]
+    async fn replayed_round_starts_after_the_guest_report_is_confirmed() {
+        let (mut host, mut guest, id) = finished_round_with_guest().await;
+        host.call(gm::COMPONENT, gm::REPLAY_GAME, GameId(id)).await;
+        host.expect_nothing_queued().await;
+        guest.expect_nothing_queued().await;
+
+        guest
+            .call(
+                gr::COMPONENT,
+                gr::SUBMIT_TRUSTED_END_GAME_REPORT,
+                EndGameReport(FIRST_ROUND),
+            )
+            .await;
+        let confirmed = guest.next_frame().await;
+        assert_eq!(
+            (confirmed.header.component, confirmed.header.command),
+            (gr::COMPONENT, gr::GAME_REPORT_SUBMITTED)
+        );
+        expect_round_start(&mut guest).await;
+        expect_round_start(&mut host).await;
+    }
+
+    /// Lets `time` pass while each of `clients` keeps pinging, and checks that
+    /// none of them is sent anything else.
+    async fn wait_pinging(clients: &mut [&mut Client], time: Duration) {
+        let until = tokio::time::Instant::now() + time;
+        while tokio::time::Instant::now() < until {
+            let rest = until - tokio::time::Instant::now();
+            tokio::time::sleep(rest.min(models::PING_PERIOD)).await;
+            for client in clients.iter_mut() {
+                client.expect_nothing_queued().await;
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn replayed_round_starts_without_the_guest_report_after_the_timeout() {
+        let (mut host, mut guest, id) = finished_round_with_guest().await;
+        host.call(gm::COMPONENT, gm::REPLAY_GAME, GameId(id)).await;
+        let second = Duration::from_secs(1);
+        wait_pinging(&mut [&mut host, &mut guest], REPORT_TIMEOUT - second).await;
+        tokio::time::sleep(second).await;
+        expect_round_start(&mut host).await;
+        expect_round_start(&mut guest).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn held_round_outlasts_a_silent_guest() {
+        let (mut host, _guest, id) = finished_round_with_guest().await;
+        let second = Duration::from_secs(1);
+        // The guest's last message comes ahead of the replay.
+        tokio::time::sleep(second).await;
+        host.call(gm::COMPONENT, gm::REPLAY_GAME, GameId(id)).await;
+        wait_pinging(&mut [&mut host], IDLE_TIMEOUT - 2 * second).await;
+        tokio::time::sleep(second).await;
+        let removed = host.next_frame().await;
+        assert_eq!(removed.header.command, gm::PLAYER_REMOVED);
+        expect_round_start(&mut host).await;
+    }
+
+    #[tokio::test]
+    async fn replay_by_a_player_who_is_not_the_host_is_refused() {
+        let config = Arc::new(config());
+        let mut host = Client::connect_to(&config, 1);
+        let id = finished_game(&mut host).await;
+        let mut other = Client::connect_to(&config, 2);
+        other.call(auth::COMPONENT, auth::SILENT_LOGIN, Empty).await;
+
+        let reply = other.call(gm::COMPONENT, gm::REPLAY_GAME, GameId(id)).await;
+        assert_eq!(reply.header.error, game::ERR_PERMISSION_DENIED);
+        assert_eq!(
+            snapshot(&config).rooms[0].state,
+            crate::snapshot::RoomState::Other(POST_GAME)
+        );
     }
 }

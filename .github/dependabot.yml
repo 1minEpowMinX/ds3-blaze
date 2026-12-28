@@ -1,0 +1,46 @@
+version: 2
+
+updates:
+  # Rust workspace. Its Cargo.toml and Cargo.lock live in ds3-blaze/, not in
+  # the repository root.
+  - package-ecosystem: cargo
+    directory: /ds3-blaze
+    schedule:
+      interval: weekly
+    # A version published in the last days is not proposed yet, so a release
+    # that is yanked or turns out compromised soon after publication never
+    # reaches a pull request. Security updates ignore the cooldown.
+    cooldown:
+      default-days: 7
+    # tools/check-commits.ps1 rejects Dependabot's default "Bump ..." subject;
+    # this yields "build(deps): bump ...".
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      # A major version usually needs code changes and would hold back every
+      # other update in a shared pull request, so majors arrive one per PR.
+      cargo:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: [minor, patch]
+      cargo-security:
+        applies-to: security-updates
+        patterns: ['*']
+    # Every Cargo.lock change moves crate versions listed in
+    # THIRD_PARTY_NOTICES, so the "Third-party notices" CI check fails on these
+    # pull requests until tools/notices.ps1 is run on the branch.
+
+  # Actions used by .github/workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    # Yields "ops(ci): bump ...", the type and scope of workflow changes.
+    commit-message:
+      prefix: ops(ci)
+    groups:
+      actions:
+        patterns: ['*']
