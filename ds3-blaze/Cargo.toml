@@ -22,7 +22,7 @@ clap = { version = "4", features = ["derive"] }
 windows-sys = "0.61"
 # OpenGL draws the window: wgpu loads the driver of every graphics card in the
 # machine with its shader compiler, and DX12 alone weighs even more.
-eframe = { version = "0.37", default-features = false, features = [
+eframe = { version = "0.38", default-features = false, features = [
     "accesskit",
     "clipboard",
     "default_fonts",
