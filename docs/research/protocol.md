@@ -95,7 +95,7 @@ On 2026-12-27 the same code was run in an emulator, with the network, the clock 
 - **Waiting for the report.** The guest's game submits its report while it handles `POST_GAME` and moves on before it reads again, so a round that starts after the report is not missed: 340 of 340 runs, down to a 1 ms round trip.
 - **Giving up on the report.** A guest whose game stands still for longer than the server waits misses the start of the round. In about six hours of logged two-player play the longest late ping of a guest was 7.3 s late, and every game reported on every round, 31 of 31, within 0.84 s. The wait is therefore as long as the server keeps a silent player (`REPORT_TIMEOUT` in `core/src/blaze.rs`), so that such a guest is removed first.
 - **What the wait costs the host.** Nothing in this state runs out of time: after 120 s the host's game still went on with `IN_GAME`, and a full death in between restarted the level then.
-- **Left over.** A guest that is still loading the level when both states arrive also misses the start of the round, whatever the server waits for, because it reports while loading. It has not been seen in play.
+- **Left over.** A guest that is still loading the level when the new round starts also misses its start, whatever the server waits for, because it reports while loading. It has not been seen in play; the order of loading below leaves little room for it.
 
 On 2026-12-28 both cases were played by two accounts on two PCs, with the guest's traffic delayed to a round trip of about 0.37 s.
 
@@ -103,7 +103,14 @@ On 2026-12-28 both cases were played by two accounts on two PCs, with the guest'
 - **Round held for the report.** From the same save as on 2026-12-27, a full death after the first new restore point restarted the level normally. The guest's report came 371 ms after `POST_GAME`, one round trip instead of the two seen before, and the new round started on it.
 - **First restore point of a new level.** In the same room a full death after the next new restore point, the first of a new level, also restarted the level normally. The guest reported after 371 ms again.
 
-Not verified: that a guest can never still be loading when the round changes. No run showed it, and the order of loading was not read in the game's code.
+The order of loading was read in the game's code on 2026-12-28.
+
+- **The host waits for the guest.** Both games stay in the last steps of loading until the characters of all players in the room exist. Each game creates its own character, after its level data has loaded, so the host does not start playing while the guest is still loading that data.
+- **The guest waits for the host.** The host's game then gives a permission to start, which reaches the guest over the peer-to-peer link. The guest therefore finishes loading after the host, by at least the delivery of that permission.
+- **When the round can change.** Only the host's game changes the round, and only once it is playing. While a player is still joining, a new restore point restarts the level instead.
+- **How late the guest may be.** In the emulator a guest that finished loading after `POST_GAME` but before its report had made the round trip did not miss the round. Up to a round trip of 20 ms the limit was between 10 and 50 ms after `POST_GAME`, at 100 ms about 100 ms, at 370 ms between 350 and 500 ms. The lag from the permission alone is about half a round trip, counted from the moment the host starts playing.
+
+So the round is missed only if the host reaches a new restore point right after the level starts and the guest at that moment is still loading for longer than that limit. The game does not rule this out: the guest does not tell the host that it has finished, and nothing found in the code bounds how long it goes on loading after its character appears.
 
 ## DLC (2026-11-24)
 
