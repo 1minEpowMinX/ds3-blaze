@@ -4,7 +4,7 @@
 //! and lets `ds3-blaze` fall back cleanly to VPN/LAN mode if Steam or the DLL
 //! is absent.
 
-use crate::DS3_APP_ID;
+use crate::{DS3_APP_ID, TUNNEL_APP_ID};
 use std::ffi::{CStr, OsStr, c_char, c_int, c_void};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -589,11 +589,11 @@ pub fn beside_exe(file: &str) -> PathBuf {
 fn ensure_appid_file() {
     let path = beside_exe("steam_appid.txt");
     if !path.exists() {
-        let _ = std::fs::write(&path, format!("{DS3_APP_ID}\n"));
+        let _ = std::fs::write(&path, format!("{TUNNEL_APP_ID}\n"));
     }
     // SteamAPI_InitFlat also checks current working directory.
     let cwd_path = PathBuf::from("steam_appid.txt");
     if !cwd_path.exists() {
-        let _ = std::fs::write(&cwd_path, format!("{DS3_APP_ID}\n"));
+        let _ = std::fs::write(&cwd_path, format!("{TUNNEL_APP_ID}\n"));
     }
 }

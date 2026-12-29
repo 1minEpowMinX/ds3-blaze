@@ -9,8 +9,12 @@ pub mod wintun;
 
 use std::net::Ipv4Addr;
 
-/// Legitimate Dead Space 3 Steam AppID.
+/// Dead Space 3 Steam AppID (used to highlight friends currently in-game).
 pub const DS3_APP_ID: u32 = 1238060;
+
+/// Steamworks SDK public AppID (Spacewar) used for the SDR transport so Steam
+/// does not think Dead Space 3 (`1238060`) is already running when launching the game.
+pub const TUNNEL_APP_ID: u32 = 480;
 
 /// Steam P2P virtual port used for the tunnel.
 pub const VIRTUAL_PORT: i32 = 3659;

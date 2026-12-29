@@ -163,6 +163,7 @@ pub fn run_bridge(
         ));
     }
     cleanup.session = session;
+    spawn_set_private_profile(if_index);
 
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     let peer_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, peer_udp_port));
@@ -293,19 +294,6 @@ fn configure_interface(if_index: u32, ip: Ipv4Addr) -> io::Result<()> {
         "store=active",
     ])?;
 
-    // Set adapter network category to Private so ds3-blaze's net-check passes green.
-    let _ = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!(
-                "Set-NetConnectionProfile -InterfaceIndex {if_index} -NetworkCategory Private"
-            ),
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-
     // Allow inbound traffic strictly from the /30 tunnel subnet.
     let _ = run_netsh(&[
         "advfirewall",
@@ -326,6 +314,31 @@ fn configure_interface(if_index: u32, ip: Ipv4Addr) -> io::Result<()> {
         "protocol=any",
     ]);
     Ok(())
+}
+
+fn spawn_set_private_profile(if_index: u32) {
+    let _ = std::thread::Builder::new()
+        .name("wintun-profile".into())
+        .spawn(move || {
+            let script = format!(
+                "$ErrorActionPreference='Stop'; \
+                 $p = Get-NetConnectionProfile -InterfaceIndex {if_index}; \
+                 if ($p.NetworkCategory -ne 'Private') {{ \
+                     Set-NetConnectionProfile -InterfaceIndex {if_index} -NetworkCategory Private \
+                 }}"
+            );
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_millis(500));
+                let ok = Command::new("powershell")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                if ok {
+                    break;
+                }
+            }
+        });
 }
 
 fn run_netsh(args: &[&str]) -> io::Result<()> {
