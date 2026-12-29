@@ -29,6 +29,16 @@ Both players extract the [release archive](#release-archive) into an empty folde
 
 **Stop hosting** or **Disconnect** points the game back at the EA servers, and closing the window offers the same. If the PC went down while the game still pointed at ds3-blaze, open the window again: the start screen offers **Restore EA servers**. Delete the folder only after that, since until then the game on that PC reaches only the ds3-blaze server, not EA's.
 
+## Steam Tunnel (Valve SDR)
+
+If both players own Dead Space 3 on Steam and are friends on Steam, you can skip Radmin VPN / Hamachi / Tailscale and use the built-in **Steam Tunnel (Valve SDR)** card on the start screen:
+
+1. Place `steam_api64.dll` (Steamworks SDK 1.62+) and `wintun.dll` (from [wintun.net](https://www.wintun.net/)) beside `ds3-blaze.exe` and `ds3-blaze-cli.exe` (both players need Steam running).
+2. The host clicks **Host via Steam (`198.18.233.1`)** and approves the temporary Wintun adapter prompt, then clicks **Host a game**.
+3. The guest clicks **Join friend via Steam (`198.18.233.2`)**, picks the host from the Steam friends list (or enters their SteamID64), and clicks **Join a friend** (`198.18.233.1` is filled in automatically).
+
+The tunnel uses RFC 2544 (`198.18.233.0/30`, MTU 1200) over Valve's Steam Datagram Relay, admits only Steam friends, and removes the temporary Wintun adapter and firewall rule when stopped or when the window closes. You can verify the setup from the command line with `ds3-blaze-cli.exe steam-check`.
+
 ## Release archive
 
 Release archives are on the repository's Releases page. Each holds the window (`ds3-blaze.exe`), the command line (`ds3-blaze-cli.exe`), this README, the license and the third-party notices.
