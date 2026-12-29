@@ -57,6 +57,7 @@ struct CallbackMsg {
 }
 
 type FnInitFlat = unsafe extern "C" fn(*mut c_char) -> i32;
+type FnInitLegacy = unsafe extern "C" fn() -> bool;
 type FnShutdown = unsafe extern "C" fn();
 type FnManualDispatchInit = unsafe extern "C" fn();
 type FnGetHSteamPipe = unsafe extern "C" fn() -> i32;
@@ -156,7 +157,6 @@ impl SteamApi {
         }
 
         let load_res = (|| -> io::Result<Self> {
-            let fn_init_flat: FnInitFlat = unsafe { load_sym(module, b"SteamAPI_InitFlat\0")? };
             let fn_shutdown: FnShutdown = unsafe { load_sym(module, b"SteamAPI_Shutdown\0")? };
             let fn_md_init: FnManualDispatchInit =
                 unsafe { load_sym(module, b"SteamAPI_ManualDispatch_Init\0")? };
@@ -169,30 +169,68 @@ impl SteamApi {
             let fn_free_last_cb: FnManualDispatchFreeLastCallback =
                 unsafe { load_sym(module, b"SteamAPI_ManualDispatch_FreeLastCallback\0")? };
 
-            let mut err_buf = [0 as c_char; 1024];
-            let init_code = unsafe { fn_init_flat(err_buf.as_mut_ptr()) };
-            if init_code != 0 {
-                let msg = unsafe { CStr::from_ptr(err_buf.as_ptr()) }
-                    .to_string_lossy()
-                    .into_owned();
-                return Err(io::Error::other(if msg.is_empty() {
-                    format!("SteamAPI_InitFlat failed (code {init_code}); is Steam running?")
-                } else {
-                    msg
-                }));
+            if let Ok(fn_init_flat) =
+                unsafe { load_sym::<FnInitFlat>(module, b"SteamAPI_InitFlat\0") }
+            {
+                let mut err_buf = [0 as c_char; 1024];
+                let init_code = unsafe { fn_init_flat(err_buf.as_mut_ptr()) };
+                if init_code != 0 {
+                    let msg = unsafe { CStr::from_ptr(err_buf.as_ptr()) }
+                        .to_string_lossy()
+                        .into_owned();
+                    return Err(io::Error::other(if msg.is_empty() {
+                        format!("SteamAPI_InitFlat failed (code {init_code}); is Steam running?")
+                    } else {
+                        msg
+                    }));
+                }
+            } else {
+                let fn_init: FnInitLegacy = unsafe { load_sym(module, b"SteamAPI_Init\0")? };
+                if !unsafe { fn_init() } {
+                    return Err(io::Error::other("SteamAPI_Init failed; is Steam running?"));
+                }
             }
 
             unsafe { fn_md_init() };
             let pipe = unsafe { fn_get_pipe() };
 
-            let fn_user: FnGetInterface =
-                unsafe { load_sym(module, b"SteamAPI_SteamUser_v023\0")? };
-            let fn_friends: FnGetInterface =
-                unsafe { load_sym(module, b"SteamAPI_SteamFriends_v018\0")? };
-            let fn_sockets: FnGetInterface =
-                unsafe { load_sym(module, b"SteamAPI_SteamNetworkingSockets_SteamAPI_v012\0")? };
-            let fn_utils: FnGetInterface =
-                unsafe { load_sym(module, b"SteamAPI_SteamNetworkingUtils_SteamAPI_v004\0")? };
+            let fn_user: FnGetInterface = unsafe {
+                load_any_sym(
+                    module,
+                    &[
+                        b"SteamAPI_SteamUser_v023\0",
+                        b"SteamAPI_SteamUser_v021\0",
+                        b"SteamAPI_SteamUser_v020\0",
+                    ],
+                )?
+            };
+            let fn_friends: FnGetInterface = unsafe {
+                load_any_sym(
+                    module,
+                    &[
+                        b"SteamAPI_SteamFriends_v018\0",
+                        b"SteamAPI_SteamFriends_v017\0",
+                    ],
+                )?
+            };
+            let fn_sockets: FnGetInterface = unsafe {
+                load_any_sym(
+                    module,
+                    &[
+                        b"SteamAPI_SteamNetworkingSockets_SteamAPI_v012\0",
+                        b"SteamAPI_SteamNetworkingSockets_SteamAPI_v009\0",
+                    ],
+                )?
+            };
+            let fn_utils: FnGetInterface = unsafe {
+                load_any_sym(
+                    module,
+                    &[
+                        b"SteamAPI_SteamNetworkingUtils_SteamAPI_v004\0",
+                        b"SteamAPI_SteamNetworkingUtils_SteamAPI_v003\0",
+                    ],
+                )?
+            };
 
             let user = unsafe { fn_user() };
             let friends = unsafe { fn_friends() };
@@ -495,6 +533,27 @@ impl Drop for SteamApi {
             FreeLibrary(self.module);
         }
     }
+}
+
+unsafe fn load_any_sym<T>(module: HMODULE, names: &[&[u8]]) -> io::Result<T> {
+    for name in names {
+        if let Ok(sym) = unsafe { load_sym(module, name) } {
+            return Ok(sym);
+        }
+    }
+    let joined = names
+        .iter()
+        .map(|n| {
+            String::from_utf8_lossy(n)
+                .trim_end_matches('\0')
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" / ");
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("missing export ({joined}) in steam_api64.dll"),
+    ))
 }
 
 unsafe fn load_sym<T>(module: HMODULE, name: &[u8]) -> io::Result<T> {

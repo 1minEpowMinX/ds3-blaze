@@ -33,7 +33,9 @@ Both players extract the [release archive](#release-archive) into an empty folde
 
 If both players own Dead Space 3 on Steam and are friends on Steam, you can skip Radmin VPN / Hamachi / Tailscale and use the built-in **Steam Tunnel (Valve SDR)** card on the start screen:
 
-1. Place `steam_api64.dll` (Steamworks SDK 1.62+) and `wintun.dll` (from [wintun.net](https://www.wintun.net/)) beside `ds3-blaze.exe` and `ds3-blaze-cli.exe` (both players need Steam running).
+1. Place two third-party DLLs beside `ds3-blaze.exe` and `ds3-blaze-cli.exe` (both players need Steam running):
+   - `steam_api64.dll` — Valve's redistributable from the [Steamworks SDK](https://partner.steamgames.com/doc/sdk), [Steamworks.NET releases](https://github.com/rlabrecque/Steamworks.NET/releases), or any modern 64-bit Steam game (SDK 1.50+); not bundled in the repository because it is proprietary to Valve.
+   - `wintun.dll` (`bin/amd64/wintun.dll`) — signed virtual adapter driver from [wintun.net](https://www.wintun.net/) (WireGuard LLC, GPLv2).
 2. The host clicks **Host via Steam (`198.18.233.1`)** and approves the temporary Wintun adapter prompt, then clicks **Host a game**.
 3. The guest clicks **Join friend via Steam (`198.18.233.2`)**, picks the host from the Steam friends list (or enters their SteamID64), and clicks **Join a friend** (`198.18.233.1` is filled in automatically).
 
