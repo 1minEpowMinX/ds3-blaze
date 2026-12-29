@@ -100,6 +100,7 @@ pub struct App {
     steam: Option<SteamController>,
     steam_ui: SteamUi,
     steam_adapter_was_ready: bool,
+    steam_name_applied: bool,
 }
 
 impl App {
@@ -137,6 +138,7 @@ impl App {
             steam: None,
             steam_ui: SteamUi::default(),
             steam_adapter_was_ready: false,
+            steam_name_applied: false,
         };
         #[cfg(debug_assertions)]
         let app = app.preview();
@@ -538,6 +540,28 @@ impl App {
     }
 }
 
+/// Sanitizes a Steam persona name into a valid EA/Blaze nickname (4..=16 ASCII
+/// letters, digits, `-` or `_`), returning `None` if too short.
+fn steam_nickname(persona: &str) -> Option<String> {
+    let sanitized: String = persona
+        .trim()
+        .chars()
+        .filter_map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                Some(c)
+            } else if c.is_whitespace() {
+                Some('_')
+            } else {
+                None
+            }
+        })
+        .take(16)
+        .collect();
+    ds3_blaze_core::players::check_nickname(&sanitized)
+        .ok()
+        .map(|()| sanitized)
+}
+
 /// Returns this PC's adapters, as [`vpn::choices`] orders them, and its hosts
 /// state or the error of reading it.
 fn read_pc() -> (Vec<Adapter>, Result<hosts::State, String>) {
@@ -575,6 +599,18 @@ impl eframe::App for App {
             .as_ref()
             .map(SteamController::snapshot)
             .unwrap_or_default();
+
+        // Pre-fill the in-game nickname from the Steam persona once when empty
+        // (the player can still override it freely in the start form).
+        if steam_snap.steam_available && !self.steam_name_applied {
+            self.steam_name_applied = true;
+            if let Screen::Start(form) = &mut self.screen
+                && form.name.trim().is_empty()
+                && let Some(nick) = steam_nickname(&steam_snap.my_name)
+            {
+                form.name = nick;
+            }
+        }
 
         // When the Wintun adapter comes up or goes down, refresh the adapter list
         // and pre-select the tunnel endpoint (and host IP for Guest).
