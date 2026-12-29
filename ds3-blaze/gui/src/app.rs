@@ -2,6 +2,7 @@
 //! the clicks the ui modules return to the flows, and the flows' actions to
 //! the background work.
 
+use crate::elevate;
 use crate::flow::closing::{self, Closing, Effect};
 use crate::flow::guest::{self, GuestAction, GuestFlow, GuestInput};
 use crate::flow::host::{HostAction, HostFlow, HostInput};
@@ -12,12 +13,15 @@ use crate::settings::{self, Settings};
 use crate::ui as view;
 use crate::ui::frame::Messages;
 use crate::ui::mode::{self, Folds, ModeInput};
+use crate::ui::steam::{SteamAction, SteamUi};
 use ds3_blaze_core::event::Event;
 use ds3_blaze_core::hosts;
 use ds3_blaze_core::levels::Levels;
 use ds3_blaze_core::log;
 use ds3_blaze_core::server::ServerHandle;
 use ds3_blaze_core::vpn::{self, Adapter};
+use ds3_blaze_steam::tunnel::{SteamController, TunnelRole};
+use ds3_blaze_steam::{GUEST_IP, HOST_IP};
 use eframe::egui;
 use std::future::Future;
 use std::io;
@@ -92,6 +96,10 @@ pub struct App {
     wants_refresh: bool,
     /// When the focus last started a network check.
     refreshed: Option<Instant>,
+    /// Integrated Valve Steam Datagram Relay tunnel controller.
+    steam: Option<SteamController>,
+    steam_ui: SteamUi,
+    steam_adapter_was_ready: bool,
 }
 
 impl App {
@@ -126,6 +134,9 @@ impl App {
             focused: true,
             wants_refresh: false,
             refreshed: None,
+            steam: None,
+            steam_ui: SteamUi::default(),
+            steam_adapter_was_ready: false,
         };
         #[cfg(debug_assertions)]
         let app = app.preview();
@@ -553,6 +564,39 @@ impl eframe::App for App {
     /// out what its clicks ask for.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.steam.is_none() {
+            let repaint_ctx = ctx.clone();
+            self.steam = Some(SteamController::spawn(move || {
+                repaint_ctx.request_repaint()
+            }));
+        }
+        let steam_snap = self
+            .steam
+            .as_ref()
+            .map(SteamController::snapshot)
+            .unwrap_or_default();
+
+        // When the Wintun adapter comes up or goes down, refresh the adapter list
+        // and pre-select the tunnel endpoint (and host IP for Guest).
+        if steam_snap.adapter_ready != self.steam_adapter_was_ready {
+            self.steam_adapter_was_ready = steam_snap.adapter_ready;
+            if let Screen::Start(form) = &mut self.screen {
+                read_again(form);
+                if steam_snap.adapter_ready {
+                    match steam_snap.active_role {
+                        Some(TunnelRole::Host) => {
+                            form.address = Some(HOST_IP);
+                        }
+                        Some(TunnelRole::Guest) => {
+                            form.address = Some(GUEST_IP);
+                            self.settings.host = Some(HOST_IP);
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+
         self.take_done(&ctx);
         match &mut self.screen {
             Screen::Guest { flow, .. } => {
@@ -569,11 +613,27 @@ impl eframe::App for App {
             errors: [self.message.as_deref(), self.save_error.as_deref()],
             command: self.message_command.as_deref(),
         };
+        let mut steam_action = None;
+        if !matches!(self.screen, Screen::Start(_)) && view::steam::active_banner(ui, &steam_snap) {
+            steam_action = Some(SteamAction::Stop);
+        }
         let (start_click, mode) = match &mut self.screen {
             Screen::Start(form) => {
-                let click = view::start::screen(ui, form, self.busy, messages)
-                    .map(|click| (click, form.name.clone(), form.address));
-                (click, ModeInput::default())
+                let (click, s_act) = view::start::screen(
+                    ui,
+                    form,
+                    self.busy,
+                    messages,
+                    &steam_snap,
+                    &mut self.steam_ui,
+                );
+                if s_act.is_some() {
+                    steam_action = s_act;
+                }
+                (
+                    click.map(|click| (click, form.name.clone(), form.address)),
+                    ModeInput::default(),
+                )
             }
             Screen::Guest {
                 flow,
@@ -587,6 +647,16 @@ impl eframe::App for App {
             ),
             Screen::Host { flow, folds } => (None, mode::host(ui, flow, folds, messages)),
         };
+        if let (Some(action), Some(steam)) = (steam_action, &self.steam) {
+            match action {
+                SteamAction::StartHost => steam.start_host(elevate::cli_path()),
+                SteamAction::StartGuest(peer_id) => {
+                    steam.start_guest(elevate::cli_path(), peer_id);
+                }
+                SteamAction::Stop => steam.stop(),
+                SteamAction::RefreshFriends => steam.refresh_friends(),
+            }
+        }
         self.closing_dialog(&ctx);
         match start_click {
             Some((StartClick::Mode(mode), name, Some(own))) => self.choose(mode, name, own),

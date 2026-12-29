@@ -9,4 +9,5 @@ pub mod mode;
 pub mod row;
 pub mod session;
 pub mod start;
+pub mod steam;
 pub mod theme;

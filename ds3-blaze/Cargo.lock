@@ -921,6 +921,7 @@ dependencies = [
  "clap",
  "ds3-blaze-core",
  "ds3-blaze-diag",
+ "ds3-blaze-steam",
  "futures",
  "tdf",
  "tokio",
@@ -961,6 +962,7 @@ version = "0.3.1"
 dependencies = [
  "ds3-blaze-core",
  "ds3-blaze-diag",
+ "ds3-blaze-steam",
  "eframe",
  "raw-window-handle",
  "serde",
@@ -968,6 +970,13 @@ dependencies = [
  "toml",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "ds3-blaze-steam"
+version = "0.3.1"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
