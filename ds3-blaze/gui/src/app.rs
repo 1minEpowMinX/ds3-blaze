@@ -20,8 +20,9 @@ use ds3_blaze_core::levels::Levels;
 use ds3_blaze_core::log;
 use ds3_blaze_core::server::ServerHandle;
 use ds3_blaze_core::vpn::{self, Adapter};
-use ds3_blaze_steam::tunnel::{SteamController, TunnelRole};
-use ds3_blaze_steam::{GUEST_IP, HOST_IP};
+use ds3_blaze_steam::flow::TunnelRole;
+use ds3_blaze_steam::tunnel::{SteamController, SteamState};
+use ds3_blaze_steam::{GUEST_IP, HOST_IP, SUBNET_CIDR};
 use eframe::egui;
 use std::future::Future;
 use std::io;
@@ -473,20 +474,24 @@ impl App {
         self.settings.mode = Some(mode);
         self.settings.own = Some(own);
         self.save();
+        let steam_guest_active = self
+            .steam
+            .as_ref()
+            .map(SteamController::snapshot)
+            .is_some_and(|s| s.adapter_ready && s.active_role == Some(TunnelRole::Guest));
         self.screen = match mode {
             Mode::Guest => {
-                let flow = GuestFlow::new(
-                    own,
-                    name,
-                    self.settings.host.unwrap_or(Ipv4Addr::UNSPECIFIED),
-                );
+                let initial_host = if steam_guest_active {
+                    Some(HOST_IP)
+                } else {
+                    self.settings.host
+                };
+                let flow = GuestFlow::new(own, name, initial_host.unwrap_or(Ipv4Addr::UNSPECIFIED));
                 Screen::Guest {
                     folds: Folds::closed(flow.steps().len()),
                     flow: Box::new(flow),
                     own,
-                    host: self
-                        .settings
-                        .host
+                    host: initial_host
                         .map(|host| host.to_string())
                         .unwrap_or_default(),
                     refused: None,
@@ -540,6 +545,18 @@ impl App {
     }
 }
 
+/// Checks whether any other network adapter on this PC already holds an address
+/// inside [`SUBNET_CIDR`].
+fn check_tunnel_subnet_conflict() -> Option<Ipv4Addr> {
+    let adapters = vpn::adapters().ok()?;
+    let ips: Vec<Ipv4Addr> = adapters
+        .into_iter()
+        .filter(|a| a.name != ds3_blaze_steam::wintun::ADAPTER_NAME)
+        .flat_map(|a| a.ipv4)
+        .collect();
+    ds3_blaze_steam::subnet_conflict(&ips)
+}
+
 /// Sanitizes a Steam persona name into a valid EA/Blaze nickname (4..=16 ASCII
 /// letters, digits, `-` or `_`), returning `None` if too short.
 fn steam_nickname(persona: &str) -> Option<String> {
@@ -590,9 +607,10 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         if self.steam.is_none() {
             let repaint_ctx = ctx.clone();
-            self.steam = Some(SteamController::spawn(move || {
-                repaint_ctx.request_repaint()
-            }));
+            self.steam = Some(SteamController::spawn(
+                elevate::bridge_starter(),
+                move || repaint_ctx.request_repaint(),
+            ));
         }
         let steam_snap = self
             .steam
@@ -602,7 +620,7 @@ impl eframe::App for App {
 
         // Pre-fill the in-game nickname from the Steam persona once when empty
         // (the player can still override it freely in the start form).
-        if steam_snap.steam_available && !self.steam_name_applied {
+        if steam_snap.steam_state == SteamState::Ready && !self.steam_name_applied {
             self.steam_name_applied = true;
             if let Screen::Start(form) = &mut self.screen
                 && form.name.trim().is_empty()
@@ -613,7 +631,7 @@ impl eframe::App for App {
         }
 
         // When the Wintun adapter comes up or goes down, refresh the adapter list
-        // and pre-select the tunnel endpoint (and host IP for Guest).
+        // and select the tunnel endpoint without overwriting the saved host address.
         if steam_snap.adapter_ready != self.steam_adapter_was_ready {
             self.steam_adapter_was_ready = steam_snap.adapter_ready;
             if let Screen::Start(form) = &mut self.screen {
@@ -625,7 +643,6 @@ impl eframe::App for App {
                         }
                         Some(TunnelRole::Guest) => {
                             form.address = Some(GUEST_IP);
-                            self.settings.host = Some(HOST_IP);
                         }
                         None => {}
                     }
@@ -685,9 +702,26 @@ impl eframe::App for App {
         };
         if let (Some(action), Some(steam)) = (steam_action, &self.steam) {
             match action {
-                SteamAction::StartHost => steam.start_host(elevate::cli_path()),
+                SteamAction::InitSteam => steam.init_steam(),
+                SteamAction::StartHost(peer_id) => {
+                    if let Some(ip) = check_tunnel_subnet_conflict() {
+                        self.steam_ui.conflict_error = Some(format!(
+                            "Another adapter already uses {ip} inside {SUBNET_CIDR}"
+                        ));
+                    } else {
+                        self.steam_ui.conflict_error = None;
+                        steam.start_host(peer_id);
+                    }
+                }
                 SteamAction::StartGuest(peer_id) => {
-                    steam.start_guest(elevate::cli_path(), peer_id);
+                    if let Some(ip) = check_tunnel_subnet_conflict() {
+                        self.steam_ui.conflict_error = Some(format!(
+                            "Another adapter already uses {ip} inside {SUBNET_CIDR}"
+                        ));
+                    } else {
+                        self.steam_ui.conflict_error = None;
+                        steam.start_guest(peer_id);
+                    }
                 }
                 SteamAction::Stop => steam.stop(),
                 SteamAction::RefreshFriends => steam.refresh_friends(),

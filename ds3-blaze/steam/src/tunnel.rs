@@ -1,37 +1,51 @@
 //! Background Steam SDR tunnel controller used by the GUI.
 //!
-//! Runs Steamworks on a dedicated thread (unelevated) and spawns
-//! `ds3-blaze-cli.exe tun-bridge` elevated only for the Wintun adapter.
+//! Runs Steamworks lazily on a dedicated unelevated thread and delegates
+//! elevated `ds3-blaze-cli.exe tun-bridge` launches to the caller's starter.
 
+use crate::flow::{TunnelAction, TunnelFlow, TunnelInput, TunnelRole};
 use crate::steam_api::{
-    CONN_STATE_CLOSED_BY_PEER, CONN_STATE_CONNECTED, CONN_STATE_CONNECTING,
-    CONN_STATE_PROBLEM_LOCALLY, INVALID_CONNECTION, INVALID_LISTEN_SOCKET, RELAY_CURRENT, SteamApi,
-    SteamFriend,
+    INVALID_CONNECTION, INVALID_LISTEN_SOCKET, RELAY_CURRENT, SteamApi, SteamFriend,
 };
-use crate::wintun::{MAGIC_READY, MAGIC_STOP};
-use crate::{GUEST_IP, HOST_IP, VIRTUAL_PORT};
-use std::ffi::OsStr;
+use crate::{MAGIC_READY, MAGIC_STOP, VIRTUAL_PORT, is_peer_packet};
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::net::{Ipv4Addr, UdpSocket};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError};
-use windows_sys::Win32::UI::Shell::{
-    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
-};
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TunnelRole {
-    Host,
-    Guest,
+/// Handle to a running elevated `tun-bridge` child process.
+pub trait BridgeProcess: Send + 'static {
+    /// Returns `Some(exit_code)` if the child process has exited, or `None` while running.
+    fn try_wait(&self) -> io::Result<Option<u32>>;
 }
 
+/// Callback that launches `ds3-blaze-cli.exe tun-bridge` elevated with the given arguments.
+pub type BridgeStarter =
+    Box<dyn Fn(Vec<String>) -> io::Result<Box<dyn BridgeProcess>> + Send + Sync + 'static>;
+
+type SharedStarter = Arc<dyn Fn(Vec<String>) -> io::Result<Box<dyn BridgeProcess>> + Send + Sync>;
+
+/// Availability state of Steamworks in the background worker.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum SteamState {
+    /// Not initialized yet (default at startup so VPN/LAN users never touch Steam).
+    #[default]
+    Idle,
+    /// Currently initializing `steam_api64.dll` and Valve SDR.
+    Starting,
+    /// `steam_api64.dll` was not found beside the executable.
+    MissingDll(String),
+    /// Steamworks failed to initialize (e.g. Steam client is not running).
+    Unavailable(String),
+    /// Steamworks is initialized and active.
+    Ready,
+}
+
+/// Thread-safe UI snapshot of the Steam tunnel worker.
 #[derive(Clone, Debug, Default)]
 pub struct SteamSnapshot {
-    pub steam_available: bool,
+    pub steam_state: SteamState,
     pub my_name: String,
     pub my_steam_id: u64,
     pub relay_ready: bool,
@@ -48,13 +62,14 @@ pub struct SteamSnapshot {
 }
 
 enum Command {
+    InitSteam,
     RefreshFriends,
-    StartHost { cli_exe: PathBuf },
-    StartGuest { cli_exe: PathBuf, peer_id: u64 },
+    Start { role: TunnelRole, peer_id: u64 },
     Stop,
     Shutdown,
 }
 
+/// Controller owned by the GUI to manage Steamworks and the SDR tunnel asynchronously.
 pub struct SteamController {
     tx: mpsc::Sender<Command>,
     snapshot: Arc<Mutex<SteamSnapshot>>,
@@ -62,17 +77,15 @@ pub struct SteamController {
 }
 
 impl SteamController {
-    /// Starts the Steam background worker thread; `on_update` wakes the GUI.
-    pub fn spawn(on_update: impl Fn() + Send + 'static) -> Self {
+    /// Spawns the idle background worker thread; Steamworks is not initialized
+    /// until [`Self::init_steam`] is called.
+    pub fn spawn(starter: BridgeStarter, on_update: impl Fn() + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel();
-        let snapshot = Arc::new(Mutex::new(SteamSnapshot {
-            status: "Connecting to Steam...".into(),
-            ..Default::default()
-        }));
+        let snapshot = Arc::new(Mutex::new(SteamSnapshot::default()));
         let snap_worker = Arc::clone(&snapshot);
         let worker = std::thread::Builder::new()
             .name("steam-sdr".into())
-            .spawn(move || worker_loop(rx, snap_worker, on_update))
+            .spawn(move || worker_loop(rx, snap_worker, Arc::from(starter), on_update))
             .ok();
 
         Self {
@@ -82,22 +95,38 @@ impl SteamController {
         }
     }
 
+    /// Returns the latest UI snapshot.
     pub fn snapshot(&self) -> SteamSnapshot {
         self.snapshot.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
+    /// Initializes Steamworks and Valve SDR (can be retried if Steam was started later).
+    pub fn init_steam(&self) {
+        let _ = self.tx.send(Command::InitSteam);
+    }
+
+    /// Refreshes the Steam friends list.
     pub fn refresh_friends(&self) {
         let _ = self.tx.send(Command::RefreshFriends);
     }
 
-    pub fn start_host(&self, cli_exe: PathBuf) {
-        let _ = self.tx.send(Command::StartHost { cli_exe });
+    /// Starts the tunnel as host admitting only `peer_id`.
+    pub fn start_host(&self, peer_id: u64) {
+        let _ = self.tx.send(Command::Start {
+            role: TunnelRole::Host,
+            peer_id,
+        });
     }
 
-    pub fn start_guest(&self, cli_exe: PathBuf, peer_id: u64) {
-        let _ = self.tx.send(Command::StartGuest { cli_exe, peer_id });
+    /// Starts the tunnel as guest connecting to `peer_id`.
+    pub fn start_guest(&self, peer_id: u64) {
+        let _ = self.tx.send(Command::Start {
+            role: TunnelRole::Guest,
+            peer_id,
+        });
     }
 
+    /// Stops the active tunnel and its elevated Wintun bridge.
     pub fn stop(&self) {
         let _ = self.tx.send(Command::Stop);
     }
@@ -112,405 +141,410 @@ impl Drop for SteamController {
     }
 }
 
-struct ActiveTunnel {
-    role: TunnelRole,
-    target_peer: Option<u64>,
+struct BridgeIo {
     socket: UdpSocket,
-    bridge_addr: Option<SocketAddr>,
+    bridge_connected: bool,
+    error_file: PathBuf,
+    process: Option<Box<dyn BridgeProcess>>,
+    spawn_rx: Option<mpsc::Receiver<io::Result<Box<dyn BridgeProcess>>>>,
+}
+
+impl BridgeIo {
+    fn send_stop(&self) {
+        if self.bridge_connected {
+            let _ = self.socket.send(MAGIC_STOP);
+        }
+    }
+
+    fn read_error_file(&self) -> Option<String> {
+        std::fs::read_to_string(&self.error_file)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+}
+
+impl Drop for BridgeIo {
+    fn drop(&mut self) {
+        self.send_stop();
+        let _ = std::fs::remove_file(&self.error_file);
+    }
+}
+
+struct IoState {
     listen_sock: u32,
-    conn: u32,
-    last_reconnect: Instant,
-    started_at: Instant,
+    bridge: Option<BridgeIo>,
+    tx_bytes: u64,
+    rx_bytes: u64,
+    ping_ms: Option<i32>,
+}
+
+impl Default for IoState {
+    fn default() -> Self {
+        Self {
+            listen_sock: INVALID_LISTEN_SOCKET,
+            bridge: None,
+            tx_bytes: 0,
+            rx_bytes: 0,
+            ping_ms: None,
+        }
+    }
 }
 
 fn worker_loop(
     rx: mpsc::Receiver<Command>,
     snapshot: Arc<Mutex<SteamSnapshot>>,
+    starter: SharedStarter,
     on_update: impl Fn(),
 ) {
-    let api = match SteamApi::init() {
-        Ok(api) => api,
-        Err(err) => {
-            if let Ok(mut s) = snapshot.lock() {
-                s.steam_available = false;
-                s.status = format!("Steam unavailable ({err})");
-            }
-            on_update();
-            // Drain commands until shutdown.
-            while let Ok(cmd) = rx.recv() {
-                if matches!(cmd, Command::Shutdown) {
-                    break;
-                }
-            }
-            return;
-        }
-    };
-
-    api.init_relay_network_access();
-    {
-        if let Ok(mut s) = snapshot.lock() {
-            s.steam_available = true;
-            s.my_name = api.my_name();
-            s.my_steam_id = api.my_steam_id();
-            s.friends = api.friends();
-            s.status = "Connecting to Valve SDR...".into();
-        }
-        on_update();
-    }
-
-    let mut active: Option<ActiveTunnel> = None;
+    let mut api: Option<SteamApi> = None;
+    let mut flow = TunnelFlow::default();
+    let mut io_state = IoState::default();
     let mut last_ui_tick = Instant::now();
     let mut buf = [0u8; 2048];
 
     loop {
+        // When idle (no Steam API initialized), block on commands instead of spinning.
+        if api.is_none() {
+            match rx.recv() {
+                Ok(Command::Shutdown) | Err(_) => return,
+                Ok(Command::InitSteam) => {
+                    try_init_steam(&mut api, &mut flow, &snapshot, &on_update);
+                }
+                Ok(_) => {}
+            }
+            continue;
+        }
+
+        let steam = api.as_ref().expect("checked above");
+        let now = Instant::now();
+        let mut ui_dirty = false;
+
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
                 Command::Shutdown => {
-                    stop_active(&api, &mut active, &snapshot);
+                    let actions = flow.apply(TunnelInput::Stop, now);
+                    run_actions(steam, &mut flow, &mut io_state, actions, &starter);
                     return;
                 }
-                Command::Stop => {
-                    stop_active(&api, &mut active, &snapshot);
-                    on_update();
-                }
+                Command::InitSteam => {}
                 Command::RefreshFriends => {
-                    let friends = api.friends();
+                    let friends = steam.friends();
                     if let Ok(mut s) = snapshot.lock() {
                         s.friends = friends;
                     }
-                    on_update();
+                    ui_dirty = true;
                 }
-                Command::StartHost { cli_exe } => {
-                    stop_active(&api, &mut active, &snapshot);
-                    match start_tunnel(&api, TunnelRole::Host, None, &cli_exe) {
-                        Ok(tun) => {
-                            active = Some(tun);
-                            if let Ok(mut s) = snapshot.lock() {
-                                s.active_role = Some(TunnelRole::Host);
-                                s.adapter_ready = false;
-                                s.connected = false;
-                                s.error = None;
-                                s.tx_bytes = 0;
-                                s.rx_bytes = 0;
-                                s.status = "Starting Wintun adapter (approve UAC prompt)...".into();
-                            }
-                        }
-                        Err(err) => {
-                            if let Ok(mut s) = snapshot.lock() {
-                                s.error = Some(err.to_string());
-                            }
-                        }
-                    }
+                Command::Start { role, peer_id } => {
+                    let peer_name = steam.friend_name(peer_id);
+                    io_state.tx_bytes = 0;
+                    io_state.rx_bytes = 0;
+                    io_state.ping_ms = None;
+                    let actions = flow.apply(
+                        TunnelInput::Start {
+                            role,
+                            peer_id,
+                            peer_name,
+                        },
+                        now,
+                    );
+                    // Push "approve UAC prompt" to the UI before spawning so it shows immediately.
+                    sync_snapshot(&flow, &io_state, &snapshot);
                     on_update();
+                    run_actions(steam, &mut flow, &mut io_state, actions, &starter);
+                    ui_dirty = true;
                 }
-                Command::StartGuest { cli_exe, peer_id } => {
-                    stop_active(&api, &mut active, &snapshot);
-                    match start_tunnel(&api, TunnelRole::Guest, Some(peer_id), &cli_exe) {
-                        Ok(tun) => {
-                            active = Some(tun);
-                            if let Ok(mut s) = snapshot.lock() {
-                                s.active_role = Some(TunnelRole::Guest);
-                                s.adapter_ready = false;
-                                s.connected = false;
-                                s.error = None;
-                                s.tx_bytes = 0;
-                                s.rx_bytes = 0;
-                                s.status = "Starting Wintun adapter (approve UAC prompt)...".into();
-                            }
-                        }
-                        Err(err) => {
-                            if let Ok(mut s) = snapshot.lock() {
-                                s.error = Some(err.to_string());
-                            }
-                        }
-                    }
-                    on_update();
+                Command::Stop => {
+                    let actions = flow.apply(TunnelInput::Stop, now);
+                    run_actions(steam, &mut flow, &mut io_state, actions, &starter);
+                    ui_dirty = true;
                 }
             }
         }
 
-        // Poll Steam callbacks.
-        let events = api.poll_events();
-        let relay_ready = api.relay_status() == RELAY_CURRENT;
-
-        if let Some(tun) = &mut active {
-            // Handle Steam P2P connection events.
-            for ev in events {
-                if tun.role == TunnelRole::Host && ev.state == CONN_STATE_CONNECTING {
-                    if api.has_friend(ev.remote_steam_id) {
-                        if tun.conn != INVALID_CONNECTION && tun.conn != ev.conn {
-                            api.close_connection(tun.conn);
-                        }
-                        tun.conn = ev.conn;
-                        api.accept_connection(ev.conn);
-                        if let Ok(mut s) = snapshot.lock() {
-                            s.status = format!(
-                                "Incoming connection from {}...",
-                                api.friend_name(ev.remote_steam_id)
-                            );
-                        }
-                        on_update();
-                    } else {
-                        api.close_connection(ev.conn);
+        // Poll async UAC / bridge spawn result without blocking the worker.
+        if let Some(bridge) = &mut io_state.bridge {
+            let spawn_done = bridge.spawn_rx.as_ref().and_then(|r| r.try_recv().ok());
+            if let Some(res) = spawn_done {
+                bridge.spawn_rx = None;
+                match res {
+                    Ok(proc_handle) => bridge.process = Some(proc_handle),
+                    Err(err) => {
+                        let actions =
+                            flow.apply(TunnelInput::BridgeSpawnFailed(err.to_string()), now);
+                        run_actions(steam, &mut flow, &mut io_state, actions, &starter);
+                        ui_dirty = true;
                     }
-                    continue;
-                }
-
-                if ev.conn != tun.conn {
-                    continue;
-                }
-
-                match ev.state {
-                    CONN_STATE_CONNECTED => {
-                        let name = api.friend_name(ev.remote_steam_id);
-                        if let Ok(mut s) = snapshot.lock() {
-                            s.connected = true;
-                            s.peer_name = name.clone();
-                            s.status = format!("Connected to {name}");
-                        }
-                        on_update();
-                    }
-                    CONN_STATE_CLOSED_BY_PEER | CONN_STATE_PROBLEM_LOCALLY => {
-                        api.close_connection(tun.conn);
-                        tun.conn = INVALID_CONNECTION;
-                        if let Ok(mut s) = snapshot.lock() {
-                            s.connected = false;
-                            s.ping_ms = None;
-                            s.peer_name.clear();
-                            s.status = match tun.role {
-                                TunnelRole::Host => "Friend disconnected. Waiting...".into(),
-                                TunnelRole::Guest => "Disconnected. Reconnecting...".into(),
-                            };
-                        }
-                        on_update();
-                    }
-                    _ => {}
                 }
             }
+        }
 
-            // Guest auto-reconnect.
-            if tun.role == TunnelRole::Guest
-                && tun.conn == INVALID_CONNECTION
-                && tun.last_reconnect.elapsed() > Duration::from_secs(3)
-                && let Some(peer_id) = tun.target_peer
-            {
-                tun.last_reconnect = Instant::now();
-                tun.conn = api.connect_p2p(peer_id, VIRTUAL_PORT);
-            }
+        // Check whether the elevated bridge process exited unexpectedly.
+        if let Some(bridge) = &io_state.bridge
+            && let Some(proc_handle) = &bridge.process
+            && let Ok(Some(code)) = proc_handle.try_wait()
+        {
+            let reason = bridge
+                .read_error_file()
+                .or_else(|| Some(format!("Wintun bridge exited unexpectedly (code {code})")));
+            let actions = flow.apply(TunnelInput::BridgeExited(reason), now);
+            run_actions(steam, &mut flow, &mut io_state, actions, &starter);
+            ui_dirty = true;
+        }
 
-            // Pump localhost UDP (Wintun -> Steam).
-            let mut did_work = false;
-            for _ in 0..64 {
-                match tun.socket.recv_from(&mut buf) {
-                    Ok((n, src)) => {
-                        did_work = true;
-                        if n == MAGIC_READY.len() && &buf[..n] == MAGIC_READY {
-                            tun.bridge_addr = Some(src);
-                            if let Ok(mut s) = snapshot.lock() {
-                                s.adapter_ready = true;
-                                if !s.connected {
-                                    s.status = match tun.role {
-                                        TunnelRole::Host => {
-                                            format!("Waiting for friend ({HOST_IP})...")
-                                        }
-                                        TunnelRole::Guest => format!(
-                                            "Connecting to {} ({GUEST_IP})...",
-                                            tun.target_peer
-                                                .map(|id| api.friend_name(id))
-                                                .unwrap_or_default()
-                                        ),
-                                    };
+        // Pump Steam callbacks.
+        for event in steam.poll_events() {
+            let remote_name = steam.friend_name(event.remote_steam_id);
+            let actions = flow.apply(TunnelInput::SteamEvent { event, remote_name }, now);
+            run_actions(steam, &mut flow, &mut io_state, actions, &starter);
+            ui_dirty = true;
+        }
+
+        // Periodic state machine tick (startup timeout, guest reconnect).
+        let tick_actions = flow.apply(TunnelInput::Tick, now);
+        if !tick_actions.is_empty() {
+            run_actions(steam, &mut flow, &mut io_state, tick_actions, &starter);
+            ui_dirty = true;
+        }
+
+        // Pump data plane if a tunnel is active.
+        let mut did_work = false;
+        if let Some(role) = flow.role {
+            let own_ip = role.own_ip();
+            let remote_ip = role.peer_ip();
+
+            // Localhost UDP (Wintun -> Steam).
+            if let Some(bridge) = &mut io_state.bridge {
+                let mut became_ready = false;
+                for _ in 0..64 {
+                    match bridge.socket.recv_from(&mut buf) {
+                        Ok((n, src)) => {
+                            did_work = true;
+                            if !bridge.bridge_connected {
+                                if n == MAGIC_READY.len() && &buf[..n] == MAGIC_READY {
+                                    // Lock the UDP socket to the bridge's exact port so no
+                                    // other local process can inject packets or `RDY!`.
+                                    if bridge.socket.connect(src).is_ok() {
+                                        bridge.bridge_connected = true;
+                                        became_ready = true;
+                                    }
                                 }
+                                continue;
                             }
-                            on_update();
-                            continue;
+                            if flow.conn != INVALID_CONNECTION
+                                && is_peer_packet(&buf[..n], remote_ip, own_ip)
+                                && steam.send_unreliable(flow.conn, &buf[..n])
+                            {
+                                io_state.tx_bytes += n as u64;
+                            }
                         }
-                        if tun.conn != INVALID_CONNECTION
-                            && api.send_unreliable(tun.conn, &buf[..n])
-                            && let Ok(mut s) = snapshot.lock()
-                        {
-                            s.tx_bytes += n as u64;
-                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(_) => break,
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(_) => break,
+                }
+                if became_ready {
+                    let actions = flow.apply(TunnelInput::BridgeReady, now);
+                    run_actions(steam, &mut flow, &mut io_state, actions, &starter);
+                    ui_dirty = true;
                 }
             }
 
-            // Pump Steam -> Wintun (localhost UDP).
-            if tun.conn != INVALID_CONNECTION {
+            // Steam -> Localhost UDP (Wintun), strictly validating every incoming packet.
+            if flow.conn != INVALID_CONNECTION
+                && let Some(bridge) = &io_state.bridge
+                && bridge.bridge_connected
+            {
                 let mut rx_added = 0u64;
-                let bridge_addr = tun.bridge_addr;
-                let count = api.receive_packets(tun.conn, |pkt| {
-                    if let Some(addr) = bridge_addr
-                        && tun.socket.send_to(pkt, addr).is_ok()
-                    {
+                let count = steam.receive_packets(flow.conn, |pkt| {
+                    if is_peer_packet(pkt, own_ip, remote_ip) && bridge.socket.send(pkt).is_ok() {
                         rx_added += pkt.len() as u64;
                     }
                 });
                 if count > 0 {
                     did_work = true;
-                    if let Ok(mut s) = snapshot.lock() {
-                        s.rx_bytes += rx_added;
-                    }
+                    io_state.rx_bytes += rx_added;
                 }
             }
+        }
 
-            // Timeout waiting for Wintun bridge startup.
-            if tun.bridge_addr.is_none() && tun.started_at.elapsed() > Duration::from_secs(20) {
-                stop_active(&api, &mut active, &snapshot);
-                if let Ok(mut s) = snapshot.lock() {
-                    s.error = Some("Wintun adapter did not start in time (UAC cancelled or wintun.dll missing)".into());
-                }
-                on_update();
+        // Periodic UI refresh (relay status, ping, byte counters).
+        if last_ui_tick.elapsed() >= Duration::from_millis(500) {
+            last_ui_tick = Instant::now();
+            let relay_ready = steam.relay_status() == RELAY_CURRENT;
+            if relay_ready != flow.relay_ready {
+                let actions = flow.apply(TunnelInput::RelayChanged(relay_ready), now);
+                run_actions(steam, &mut flow, &mut io_state, actions, &starter);
+                ui_dirty = true;
             }
+            if flow.connected {
+                io_state.ping_ms = steam.ping_ms(flow.conn);
+                ui_dirty = true;
+            }
+        }
 
+        if ui_dirty {
+            sync_snapshot(&flow, &io_state, &snapshot);
+            on_update();
+        }
+
+        if flow.role.is_some() {
             if !did_work {
                 std::thread::sleep(Duration::from_millis(1));
             }
         } else {
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+}
 
-        // Periodic UI refresh (relay status & ping).
-        if last_ui_tick.elapsed() >= Duration::from_millis(500) {
-            last_ui_tick = Instant::now();
-            let mut changed = false;
+fn try_init_steam(
+    api: &mut Option<SteamApi>,
+    flow: &mut TunnelFlow,
+    snapshot: &Arc<Mutex<SteamSnapshot>>,
+    on_update: &impl Fn(),
+) {
+    if let Ok(mut s) = snapshot.lock() {
+        s.steam_state = SteamState::Starting;
+        s.error = None;
+        s.status = "Connecting to Steam...".into();
+    }
+    on_update();
+
+    match SteamApi::init() {
+        Ok(steam) => {
+            steam.init_relay_network_access();
+            let my_name = steam.my_name();
+            let my_id = steam.my_steam_id();
+            let friends = steam.friends();
+            *flow = TunnelFlow::default();
             if let Ok(mut s) = snapshot.lock() {
-                if s.relay_ready != relay_ready {
-                    s.relay_ready = relay_ready;
-                    if relay_ready && s.active_role.is_none() {
-                        s.status = "Valve SDR ready".into();
+                s.steam_state = SteamState::Ready;
+                s.my_name = my_name;
+                s.my_steam_id = my_id;
+                s.friends = friends;
+                s.status = flow.status.clone();
+                s.error = None;
+            }
+            *api = Some(steam);
+        }
+        Err(err) => {
+            if let Ok(mut s) = snapshot.lock() {
+                s.steam_state = if err.kind() == io::ErrorKind::NotFound {
+                    SteamState::MissingDll(err.to_string())
+                } else {
+                    SteamState::Unavailable(err.to_string())
+                };
+                s.status = err.to_string();
+            }
+        }
+    }
+    on_update();
+}
+
+fn run_actions(
+    steam: &SteamApi,
+    flow: &mut TunnelFlow,
+    io_state: &mut IoState,
+    actions: Vec<TunnelAction>,
+    starter: &SharedStarter,
+) {
+    for action in actions {
+        match action {
+            TunnelAction::SpawnBridge(ip) => {
+                io_state.bridge = None;
+                match spawn_bridge_io(ip, Arc::clone(starter)) {
+                    Ok(bridge) => io_state.bridge = Some(bridge),
+                    Err(err) => {
+                        let follow = flow.apply(
+                            TunnelInput::BridgeSpawnFailed(err.to_string()),
+                            Instant::now(),
+                        );
+                        run_actions(steam, flow, io_state, follow, starter);
                     }
-                    changed = true;
-                }
-                if let Some(tun) = &active
-                    && s.connected
-                {
-                    s.ping_ms = api.ping_ms(tun.conn);
-                    changed = true; // update ping & TX/RX counters
                 }
             }
-            if changed {
-                on_update();
+            TunnelAction::StopBridge => {
+                io_state.bridge = None;
+            }
+            TunnelAction::StartListen => {
+                steam.close_listen_socket(io_state.listen_sock);
+                io_state.listen_sock = steam.create_listen_socket_p2p(VIRTUAL_PORT);
+                if io_state.listen_sock == INVALID_LISTEN_SOCKET {
+                    let follow = flow.apply(
+                        TunnelInput::BridgeSpawnFailed("CreateListenSocketP2P failed".into()),
+                        Instant::now(),
+                    );
+                    run_actions(steam, flow, io_state, follow, starter);
+                }
+            }
+            TunnelAction::ConnectP2P(peer_id) => {
+                let conn = steam.connect_p2p(peer_id, VIRTUAL_PORT);
+                flow.set_connection(conn);
+            }
+            TunnelAction::AcceptConnection(conn) => {
+                steam.accept_connection(conn);
+            }
+            TunnelAction::CloseConnection(conn) => {
+                steam.close_connection(conn);
+            }
+            TunnelAction::CloseListenSocket => {
+                steam.close_listen_socket(io_state.listen_sock);
+                io_state.listen_sock = INVALID_LISTEN_SOCKET;
             }
         }
     }
 }
 
-fn start_tunnel(
-    api: &SteamApi,
-    role: TunnelRole,
-    target_peer: Option<u64>,
-    cli_exe: &Path,
-) -> io::Result<ActiveTunnel> {
+fn spawn_bridge_io(ip: Ipv4Addr, starter: SharedStarter) -> io::Result<BridgeIo> {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_nonblocking(true)?;
     let local_port = socket.local_addr()?.port();
 
-    let ip = match role {
-        TunnelRole::Host => HOST_IP,
-        TunnelRole::Guest => GUEST_IP,
-    };
-    spawn_elevated_bridge(cli_exe, ip, local_port)?;
+    let error_file = std::env::temp_dir().join(format!(
+        "ds3-blaze-tun-bridge-{}-{local_port}.err",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&error_file);
 
-    let (listen_sock, conn) = match role {
-        TunnelRole::Host => {
-            let sock = api.create_listen_socket_p2p(VIRTUAL_PORT);
-            if sock == INVALID_LISTEN_SOCKET {
-                return Err(io::Error::other("CreateListenSocketP2P failed"));
-            }
-            (sock, INVALID_CONNECTION)
-        }
-        TunnelRole::Guest => {
-            let peer_id = target_peer.ok_or_else(|| io::Error::other("missing peer SteamID"))?;
-            let conn = api.connect_p2p(peer_id, VIRTUAL_PORT);
-            (INVALID_LISTEN_SOCKET, conn)
-        }
-    };
+    let args = vec![
+        "tun-bridge".into(),
+        "--ip".into(),
+        ip.to_string(),
+        "--peer-port".into(),
+        local_port.to_string(),
+        "--parent-pid".into(),
+        std::process::id().to_string(),
+        "--error-file".into(),
+        error_file.display().to_string(),
+    ];
 
-    Ok(ActiveTunnel {
-        role,
-        target_peer,
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("tun-bridge-uac".into())
+        .spawn(move || {
+            let _ = tx.send(starter(args));
+        })?;
+
+    Ok(BridgeIo {
         socket,
-        bridge_addr: None,
-        listen_sock,
-        conn,
-        last_reconnect: Instant::now(),
-        started_at: Instant::now(),
+        bridge_connected: false,
+        error_file,
+        process: None,
+        spawn_rx: Some(rx),
     })
 }
 
-fn stop_active(
-    api: &SteamApi,
-    active: &mut Option<ActiveTunnel>,
-    snapshot: &Arc<Mutex<SteamSnapshot>>,
-) {
-    if let Some(tun) = active.take() {
-        if let Some(addr) = tun.bridge_addr {
-            let _ = tun.socket.send_to(MAGIC_STOP, addr);
-        }
-        api.close_connection(tun.conn);
-        api.close_listen_socket(tun.listen_sock);
-    }
+fn sync_snapshot(flow: &TunnelFlow, io_state: &IoState, snapshot: &Arc<Mutex<SteamSnapshot>>) {
     if let Ok(mut s) = snapshot.lock() {
-        s.active_role = None;
-        s.adapter_ready = false;
-        s.connected = false;
-        s.peer_name.clear();
-        s.ping_ms = None;
-        if s.relay_ready {
-            s.status = "Valve SDR ready".into();
-        }
+        s.relay_ready = flow.relay_ready;
+        s.active_role = flow.role;
+        s.adapter_ready = flow.adapter_ready;
+        s.connected = flow.connected;
+        s.peer_name = flow.peer_name.clone();
+        s.ping_ms = io_state.ping_ms;
+        s.tx_bytes = io_state.tx_bytes;
+        s.rx_bytes = io_state.rx_bytes;
+        s.status = flow.status.clone();
+        s.error = flow.error.clone();
     }
-}
-
-fn spawn_elevated_bridge(cli_exe: &Path, ip: Ipv4Addr, peer_port: u16) -> io::Result<()> {
-    let verb = wide("runas");
-    let file = wide(&cli_exe.display().to_string());
-    let params = wide(&format!(
-        "tun-bridge --ip {ip} --peer-port {peer_port} --parent-pid {}",
-        std::process::id()
-    ));
-
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
-        hwnd: std::ptr::null_mut(),
-        lpVerb: verb.as_ptr(),
-        lpFile: file.as_ptr(),
-        lpParameters: params.as_ptr(),
-        lpDirectory: std::ptr::null(),
-        nShow: SW_HIDE,
-        hInstApp: std::ptr::null_mut(),
-        lpIDList: std::ptr::null_mut(),
-        lpClass: std::ptr::null(),
-        hkeyClass: std::ptr::null_mut(),
-        dwHotKey: 0,
-        Anonymous: unsafe { std::mem::zeroed() },
-        hProcess: std::ptr::null_mut(),
-    };
-
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        let code = unsafe { GetLastError() };
-        if code == ERROR_CANCELLED {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Administrator permission was cancelled",
-            ));
-        }
-        return Err(io::Error::from_raw_os_error(code as i32));
-    }
-
-    if !info.hProcess.is_null() {
-        unsafe { CloseHandle(info.hProcess) };
-    }
-    Ok(())
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    OsStr::new(s)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect()
 }

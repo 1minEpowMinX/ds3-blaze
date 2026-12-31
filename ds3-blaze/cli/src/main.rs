@@ -91,9 +91,8 @@ enum Command {
         name: Option<String>,
     },
     /// Runs the elevated Wintun virtual adapter bridge for the Steam SDR tunnel.
-    #[command(hide = true)]
     TunBridge {
-        /// Local IPv4 address on the /30 tunnel subnet (198.18.233.1 or 198.18.233.2).
+        /// Local IPv4 address on the /30 tunnel subnet (172.31.233.1 or 172.31.233.2).
         #[arg(long, value_name = "IP")]
         ip: Ipv4Addr,
         /// Localhost UDP port of the unelevated Steam SDR worker.
@@ -102,6 +101,9 @@ enum Command {
         /// Optional parent PID; the bridge exits and cleans up if this process dies.
         #[arg(long, value_name = "PID")]
         parent_pid: Option<u32>,
+        /// Optional file where an error message is written if the bridge fails.
+        #[arg(long, value_name = "PATH")]
+        error_file: Option<PathBuf>,
     },
     /// Verifies Steamworks initialization, Valve SDR reachability, and wintun.dll.
     SteamCheck,
@@ -703,7 +705,8 @@ fn print_missed(missed: u64) {
 
 /// Verifies Steamworks, Valve SDR relay reachability, and `wintun.dll`.
 fn steam_check() -> io::Result<()> {
-    use ds3_blaze_steam::steam_api::{INVALID_LISTEN_SOCKET, RELAY_CURRENT, SteamApi, beside_exe};
+    use ds3_blaze_steam::steam_api::{INVALID_LISTEN_SOCKET, RELAY_CURRENT, SteamApi};
+    use ds3_blaze_steam::win32::beside_exe;
 
     let api = SteamApi::init()?;
     println!("Steam: {} ({})", api.my_name(), api.my_steam_id());
@@ -767,7 +770,14 @@ async fn main() -> ExitCode {
             ip,
             peer_port,
             parent_pid,
-        } => ds3_blaze_steam::wintun::run_bridge(ip, peer_port, parent_pid),
+            error_file,
+        } => {
+            let res = ds3_blaze_steam::wintun::run_bridge(ip, peer_port, parent_pid);
+            if let (Err(err), Some(path)) = (&res, error_file) {
+                let _ = std::fs::write(path, err.to_string());
+            }
+            res
+        }
         Command::SteamCheck => steam_check(),
         #[cfg(feature = "research")]
         Command::Proxy(args) => printing_log(run_proxy(args.ea_redirector)).await,

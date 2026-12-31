@@ -86,7 +86,7 @@
   <text class="detail off" x="1430" y="363" text-anchor="middle">not used for co-op</text>
 
   <rect class="zone" x="1040" y="430" width="780" height="440" rx="10"/>
-  <text class="zone-label" x="1064" y="463">STEAM SDR TUNNEL (198.18.233.0/30) OR VPN · ONE SUBNET</text>
+  <text class="zone-label" x="1064" y="463">STEAM SDR TUNNEL (172.31.233.0/30) OR VPN · ONE SUBNET</text>
 
   <!-- Host PC -->
   <rect class="group" x="1070" y="490" width="300" height="350" rx="8"/>

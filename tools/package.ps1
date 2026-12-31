@@ -39,7 +39,8 @@ if (-not $OutDir) { $OutDir = Join-Path $Root 'dist' }
 
 $WintunVersion = '0.14.1'
 $WintunUrl = "https://www.wintun.net/builds/wintun-$WintunVersion.zip"
-$WintunSha256 = '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
+$WintunZipSha256 = '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
+$WintunDllSha256 = 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'
 
 # cargo owns the names, version and target directory; nothing here repeats them
 # except the packages that build the players' executables.
@@ -73,7 +74,8 @@ $entries['README.md'] = Join-Path $Root 'README.md'
 $entries['LICENSE'] = Join-Path $Root 'LICENSE'
 $entries['THIRD_PARTY_NOTICES'] = Join-Path $Root 'THIRD_PARTY_NOTICES'
 
-# Bundle WireGuard's signed wintun.dll (GPLv2) for the built-in Steam SDR tunnel.
+# Bundle WireGuard's unmodified signed wintun.dll (Prebuilt Binaries License;
+# text reproduced in THIRD_PARTY_NOTICES) for the built-in Steam SDR tunnel.
 $tempDir = $null
 if (-not $WintunPath) {
     $localWintun = Join-Path $OutDir 'wintun.dll'
@@ -85,18 +87,18 @@ if (-not $WintunPath) {
         $wintunZip = Join-Path $tempDir "wintun-$WintunVersion.zip"
         Invoke-WebRequest -Uri $WintunUrl -OutFile $wintunZip
         $zipHash = (Get-FileHash -Algorithm SHA256 $wintunZip).Hash.ToLowerInvariant()
-        if ($zipHash -ne $WintunSha256) {
-            throw "wintun-$WintunVersion.zip SHA-256 mismatch: expected $WintunSha256, got $zipHash"
+        if ($zipHash -ne $WintunZipSha256) {
+            throw "wintun-$WintunVersion.zip SHA-256 mismatch: expected $WintunZipSha256, got $zipHash"
         }
         Expand-Archive -Path $wintunZip -DestinationPath $tempDir -Force
         $WintunPath = Join-Path $tempDir 'wintun\bin\amd64\wintun.dll'
-        $wintunLicense = Join-Path $tempDir 'wintun\LICENSE.txt'
-        if (Test-Path $wintunLicense) {
-            $entries['WINTUN-LICENSE.txt'] = $wintunLicense
-        }
     }
 }
 if (-not (Test-Path $WintunPath)) { throw "wintun.dll not found at $WintunPath" }
+$dllHash = (Get-FileHash -Algorithm SHA256 $WintunPath).Hash.ToLowerInvariant()
+if ($dllHash -ne $WintunDllSha256) {
+    throw "wintun.dll SHA-256 mismatch: expected $WintunDllSha256, got $dllHash"
+}
 $entries['wintun.dll'] = $WintunPath
 
 $name = "$window-$version-windows-x64"

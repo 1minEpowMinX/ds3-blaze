@@ -1,28 +1,31 @@
 //! Drawing of the integrated Steam Networking (Valve SDR) tunnel controls.
 
 use crate::ui::theme::{self, ACCENT, GREEN, ORANGE, RED, STRONG, TEXT, WEAK};
-use ds3_blaze_steam::tunnel::{SteamSnapshot, TunnelRole};
+use ds3_blaze_steam::flow::TunnelRole;
+use ds3_blaze_steam::tunnel::{SteamSnapshot, SteamState};
 use ds3_blaze_steam::{GUEST_IP, HOST_IP, SUBNET_CIDR};
 use eframe::egui::{self, Margin, RichText, Stroke, vec2};
 
 /// User action returned by the Steam tunnel UI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SteamAction {
-    StartHost,
+    InitSteam,
+    StartHost(u64),
     StartGuest(u64),
     Stop,
     RefreshFriends,
 }
 
-/// Persistent UI state for the Steam friend picker.
+/// Persistent UI state for the Steam friend picker modal.
 #[derive(Default)]
 pub struct SteamUi {
-    pub picking_friend: bool,
+    pub picking_for: Option<TunnelRole>,
     pub manual_id: String,
     pub input_error: Option<String>,
+    pub conflict_error: Option<String>,
 }
 
-/// Draws the Steam Tunnel card on the start screen.
+/// Draws the Steam Tunnel card on the start screen and, when open, the friend picker window.
 pub fn start_card(
     ui: &mut egui::Ui,
     snap: &SteamSnapshot,
@@ -34,20 +37,59 @@ pub fn start_card(
     theme::card().inner_margin(Margin::same(16)).show(ui, |ui| {
         ui.set_width(ui.available_width());
 
-        if !snap.steam_available {
-            ui.label(
-                RichText::new(&snap.status)
+        match &snap.steam_state {
+            SteamState::Idle => {
+                ui.label(
+                    RichText::new(format!(
+                        "Optional: play over Valve's relay ({SUBNET_CIDR}) without Radmin/Hamachi."
+                    ))
                     .small()
                     .color(WEAK),
-            );
-            ui.label(
-                RichText::new(
-                    "Start Steam (with Dead Space 3) to play without Radmin/Hamachi, or use a regular VPN/LAN below.",
-                )
-                .small()
-                .color(WEAK),
-            );
-            return;
+                );
+                ui.add_space(8.0);
+                if ui.button("Connect to Steam").clicked() {
+                    action = Some(SteamAction::InitSteam);
+                }
+                return;
+            }
+            SteamState::Starting => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Connecting to Steam...").color(WEAK));
+                });
+                return;
+            }
+            SteamState::MissingDll(msg) => {
+                ui.label(RichText::new(msg).small().color(RED));
+                ui.label(
+                    RichText::new(
+                        "Place Valve's signed steam_api64.dll beside ds3-blaze.exe (see README), or use a VPN/LAN below.",
+                    )
+                    .small()
+                    .color(WEAK),
+                );
+                ui.add_space(6.0);
+                if ui.button("Retry").clicked() {
+                    action = Some(SteamAction::InitSteam);
+                }
+                return;
+            }
+            SteamState::Unavailable(msg) => {
+                ui.label(RichText::new(msg).small().color(RED));
+                ui.label(
+                    RichText::new(
+                        "Start Steam and sign in to use the Steam tunnel, or use a VPN/LAN below.",
+                    )
+                    .small()
+                    .color(WEAK),
+                );
+                ui.add_space(6.0);
+                if ui.button("Retry").clicked() {
+                    action = Some(SteamAction::InitSteam);
+                }
+                return;
+            }
+            SteamState::Ready => {}
         }
 
         // Header line: Steam account + SDR status
@@ -70,7 +112,7 @@ pub fn start_card(
             ui.label(RichText::new(badge).color(color));
         });
 
-        if let Some(err) = &snap.error {
+        if let Some(err) = state.conflict_error.as_deref().or(snap.error.as_deref()) {
             ui.add_space(4.0);
             ui.label(RichText::new(err).small().color(RED));
         }
@@ -78,10 +120,7 @@ pub fn start_card(
         ui.add_space(8.0);
 
         if let Some(role) = snap.active_role {
-            let role_ip = match role {
-                TunnelRole::Host => HOST_IP,
-                TunnelRole::Guest => GUEST_IP,
-            };
+            let role_ip = role.own_ip();
             let ping = snap
                 .ping_ms
                 .map(|ms| format!(" · {ms} ms"))
@@ -96,14 +135,21 @@ pub fn start_card(
                 String::new()
             };
             ui.label(RichText::new(format!("{}{ping}{traffic}", snap.status)).color(TEXT));
+            let next_step = match role {
+                TunnelRole::Host => "Next: click \"Host a game\" below.",
+                TunnelRole::Guest => "Next: click \"Join a friend\" below.",
+            };
             ui.label(
-                RichText::new(format!("Tunnel subnet {SUBNET_CIDR} · your IP: {role_ip}"))
-                    .small()
-                    .color(WEAK),
+                RichText::new(format!(
+                    "Tunnel {SUBNET_CIDR} · your IP: {role_ip} · {next_step}"
+                ))
+                .small()
+                .color(WEAK),
             );
             ui.add_space(8.0);
             if ui.button("Stop Steam tunnel").clicked() {
-                state.picking_friend = false;
+                state.picking_for = None;
+                state.conflict_error = None;
                 action = Some(SteamAction::Stop);
             }
             return;
@@ -111,7 +157,7 @@ pub fn start_card(
 
         ui.label(
             RichText::new(format!(
-                "No Radmin/Hamachi needed — routes co-op over Valve's relay ({SUBNET_CIDR})."
+                "Step 1: pick your friend to start the tunnel ({SUBNET_CIDR}). Step 2: click Host or Join below."
             ))
             .small()
             .color(WEAK),
@@ -127,8 +173,10 @@ pub fn start_card(
                 )
                 .clicked()
             {
-                state.picking_friend = false;
-                action = Some(SteamAction::StartHost);
+                state.picking_for = Some(TunnelRole::Host);
+                state.input_error = None;
+                state.conflict_error = None;
+                action = Some(SteamAction::RefreshFriends);
             }
             if ui
                 .add_enabled(
@@ -137,77 +185,107 @@ pub fn start_card(
                 )
                 .clicked()
             {
-                state.picking_friend = !state.picking_friend;
-                if state.picking_friend {
-                    action = Some(SteamAction::RefreshFriends);
-                }
+                state.picking_for = Some(TunnelRole::Guest);
+                state.input_error = None;
+                state.conflict_error = None;
+                action = Some(SteamAction::RefreshFriends);
             }
         });
+    });
 
-        if state.picking_friend {
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new("Pick your Steam friend (host):")
-                    .small()
-                    .color(WEAK),
-            );
-            ui.add_space(4.0);
+    // Friend picker floats in a modal window so it never pushes "Host a game" / "Join a friend" off-screen.
+    if let Some(role) = state.picking_for {
+        let mut open = true;
+        let title = match role {
+            TunnelRole::Host => "Host via Steam — pick friend to admit",
+            TunnelRole::Guest => "Join via Steam — pick host friend",
+        };
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .default_width(380.0)
+            .max_width(380.0)
+            .show(ui.ctx(), |ui| {
+                ui.label(
+                    RichText::new("Only this Steam friend will be connected through the tunnel:")
+                        .small()
+                        .color(WEAK),
+                );
+                ui.add_space(6.0);
 
-            egui::ScrollArea::vertical()
-                .max_height(130.0)
-                .show(ui, |ui| {
-                    for friend in snap.friends.iter().take(25) {
-                        let tag = if friend.in_ds3 {
-                            " [In Dead Space 3]"
-                        } else if friend.online {
-                            " [Online]"
-                        } else {
-                            " [Offline]"
-                        };
-                        let label = format!("{}{tag}", friend.name);
-                        let text = if friend.in_ds3 {
-                            RichText::new(label).color(ACCENT)
-                        } else if friend.online {
-                            RichText::new(label).color(TEXT)
-                        } else {
-                            RichText::new(label).color(WEAK)
-                        };
-                        if ui.selectable_label(false, text).clicked() {
-                            state.picking_friend = false;
-                            state.input_error = None;
-                            action = Some(SteamAction::StartGuest(friend.steam_id));
+                egui::ScrollArea::vertical()
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        if snap.friends.is_empty() {
+                            ui.label(
+                                RichText::new("No Steam friends found — enter a SteamID64 below.")
+                                    .small()
+                                    .color(WEAK),
+                            );
+                        }
+                        for friend in &snap.friends {
+                            let tag = if friend.in_ds3 {
+                                " [In Dead Space 3]"
+                            } else if friend.online {
+                                " [Online]"
+                            } else {
+                                " [Offline]"
+                            };
+                            let label = format!("{}{tag}", friend.name);
+                            let text = if friend.in_ds3 {
+                                RichText::new(label).color(ACCENT)
+                            } else if friend.online {
+                                RichText::new(label).color(TEXT)
+                            } else {
+                                RichText::new(label).color(WEAK)
+                            };
+                            if ui.selectable_label(false, text).clicked() {
+                                state.picking_for = None;
+                                state.input_error = None;
+                                action = Some(match role {
+                                    TunnelRole::Host => SteamAction::StartHost(friend.steam_id),
+                                    TunnelRole::Guest => SteamAction::StartGuest(friend.steam_id),
+                                });
+                            }
+                        }
+                    });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.manual_id)
+                            .hint_text("Or paste SteamID64...")
+                            .desired_width(240.0)
+                            .margin(vec2(8.0, 5.0)),
+                    );
+                    if ui.button("Select").clicked() {
+                        match state.manual_id.trim().parse::<u64>() {
+                            Ok(id) if id > 76_561_197_960_265_728 => {
+                                state.picking_for = None;
+                                state.input_error = None;
+                                action = Some(match role {
+                                    TunnelRole::Host => SteamAction::StartHost(id),
+                                    TunnelRole::Guest => SteamAction::StartGuest(id),
+                                });
+                            }
+                            _ => {
+                                state.input_error = Some("Enter a valid 17-digit SteamID64".into());
+                            }
                         }
                     }
                 });
-
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.manual_id)
-                        .hint_text("Or paste SteamID64...")
-                        .desired_width(180.0)
-                        .margin(vec2(8.0, 5.0)),
-                );
-                if ui.button("Connect").clicked() {
-                    match state.manual_id.trim().parse::<u64>() {
-                        Ok(id) if id > 76_561_197_960_265_728 => {
-                            state.picking_friend = false;
-                            state.input_error = None;
-                            action = Some(SteamAction::StartGuest(id));
-                        }
-                        _ => {
-                            state.input_error = Some("Enter a valid 17-digit SteamID64".into());
-                        }
-                    }
+                if let Some(err) = &state.input_error {
+                    ui.label(RichText::new(err).small().color(RED));
                 }
             });
-            if let Some(err) = &state.input_error {
-                ui.label(RichText::new(err).small().color(RED));
-            }
+        if !open {
+            state.picking_for = None;
         }
-    });
+    }
 
     action
 }
@@ -219,10 +297,7 @@ pub fn active_banner(ui: &mut egui::Ui, snap: &SteamSnapshot) -> bool {
     };
     let mut stop_clicked = false;
     let accent = if snap.connected { GREEN } else { ORANGE };
-    let ip = match role {
-        TunnelRole::Host => HOST_IP,
-        TunnelRole::Guest => GUEST_IP,
-    };
+    let ip = role.own_ip();
     let ping = snap
         .ping_ms
         .map(|ms| format!(" · {ms} ms"))

@@ -9,7 +9,9 @@ use std::ffi::OsStr;
 use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_CANCELLED, GetLastError, HANDLE, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
@@ -149,8 +151,14 @@ pub async fn run_cli(args: Vec<String>) -> io::Result<()> {
         .map_err(io::Error::other)?
 }
 
-/// Runs [`cli_path`] as [`run_cli`] describes, waiting on this thread.
-fn run_blocking(args: &[String]) -> io::Result<()> {
+/// Starts [`cli_path`] with `args` elevated and hidden, returning the child
+/// process handle without waiting for it to exit.
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::PermissionDenied`] when the player declines the
+/// administrator prompt, or the system's error when the program cannot start.
+pub fn start_cli(args: &[String]) -> io::Result<ElevatedProcess> {
     let verb = wide(OsStr::new("runas"));
     let file = wide(cli_path().as_os_str());
     let parameters = wide(OsStr::new(&command_line(args)));
@@ -176,16 +184,21 @@ fn run_blocking(args: &[String]) -> io::Result<()> {
         }
         return Err(io::Error::from_raw_os_error(error as i32));
     }
-    let process = Process(info.hProcess);
-    let mut code = 0u32;
-    // SAFETY: `process` holds the handle SEE_MASK_NOCLOSEPROCESS returned,
-    // open until `process` is dropped.
-    unsafe {
-        WaitForSingleObject(process.0, INFINITE);
-        if GetExitCodeProcess(process.0, &mut code) == 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
+    Ok(ElevatedProcess(info.hProcess))
+}
+
+/// Returns a [`ds3_blaze_steam::tunnel::BridgeStarter`] backed by [`start_cli`].
+pub fn bridge_starter() -> ds3_blaze_steam::tunnel::BridgeStarter {
+    Box::new(|args| {
+        let proc = start_cli(&args)?;
+        Ok(Box::new(proc))
+    })
+}
+
+/// Runs [`cli_path`] as [`run_cli`] describes, waiting on this thread.
+fn run_blocking(args: &[String]) -> io::Result<()> {
+    let process = start_cli(args)?;
+    let code = process.wait()?;
     match code {
         0 => Ok(()),
         code => Err(io::Error::other(Exited {
@@ -234,10 +247,53 @@ fn powershell_word(word: &str, quote: bool) -> String {
     }
 }
 
-/// A process handle, closed when dropped.
-struct Process(HANDLE);
+/// A running elevated child process handle, closed when dropped.
+pub struct ElevatedProcess(HANDLE);
 
-impl Drop for Process {
+// SAFETY: Win32 process handles can be waited on and closed from any thread.
+unsafe impl Send for ElevatedProcess {}
+
+impl ElevatedProcess {
+    /// Waits until the process exits and returns its exit code.
+    pub fn wait(&self) -> io::Result<u32> {
+        let mut code = 0u32;
+        // SAFETY: `self.0` holds the handle SEE_MASK_NOCLOSEPROCESS returned,
+        // open until `self` is dropped.
+        unsafe {
+            WaitForSingleObject(self.0, INFINITE);
+            if GetExitCodeProcess(self.0, &mut code) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(code)
+    }
+
+    /// Returns `Some(exit_code)` if the process has exited, or `None` while running.
+    pub fn try_wait(&self) -> io::Result<Option<u32>> {
+        if self.0.is_null() {
+            return Ok(Some(0));
+        }
+        // SAFETY: `self.0` is an open process handle owned by `self`.
+        let wait = unsafe { WaitForSingleObject(self.0, 0) };
+        if wait != WAIT_OBJECT_0 {
+            return Ok(None);
+        }
+        let mut code = 0u32;
+        // SAFETY: `self.0` has exited and is still open until `self` is dropped.
+        if unsafe { GetExitCodeProcess(self.0, &mut code) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Some(code))
+    }
+}
+
+impl ds3_blaze_steam::tunnel::BridgeProcess for ElevatedProcess {
+    fn try_wait(&self) -> io::Result<Option<u32>> {
+        ElevatedProcess::try_wait(self)
+    }
+}
+
+impl Drop for ElevatedProcess {
     /// Closes the handle.
     fn drop(&mut self) {
         if !self.0.is_null() {
