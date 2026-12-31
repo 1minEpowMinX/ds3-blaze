@@ -90,6 +90,23 @@ enum Command {
         #[arg(long, value_name = "NICK", value_parser = nickname)]
         name: Option<String>,
     },
+    /// Runs the elevated Wintun virtual adapter bridge for the Steam SDR tunnel.
+    TunBridge {
+        /// Local IPv4 address on the /30 tunnel subnet (172.31.233.1 or 172.31.233.2).
+        #[arg(long, value_name = "IP")]
+        ip: Ipv4Addr,
+        /// Localhost UDP port of the unelevated Steam SDR worker.
+        #[arg(long, value_name = "PORT")]
+        peer_port: u16,
+        /// Optional parent PID; the bridge exits and cleans up if this process dies.
+        #[arg(long, value_name = "PID")]
+        parent_pid: Option<u32>,
+        /// Optional file where an error message is written if the bridge fails.
+        #[arg(long, value_name = "PATH")]
+        error_file: Option<PathBuf>,
+    },
+    /// Verifies Steamworks initialization, Valve SDR reachability, and wintun.dll.
+    SteamCheck,
     /// Relays the game to EA's Blaze servers and logs every message.
     #[cfg(feature = "research")]
     Proxy(EaArgs),
@@ -686,6 +703,54 @@ fn print_missed(missed: u64) {
     eprintln!("({missed} events not shown here; the log file has every line)");
 }
 
+/// Verifies Steamworks, Valve SDR relay reachability, and `wintun.dll`.
+fn steam_check() -> io::Result<()> {
+    use ds3_blaze_steam::steam_api::{INVALID_LISTEN_SOCKET, RELAY_CURRENT, SteamApi};
+    use ds3_blaze_steam::win32::beside_exe;
+
+    let api = SteamApi::init()?;
+    println!("Steam: {} ({})", api.my_name(), api.my_steam_id());
+    api.init_relay_network_access();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    let mut ready = false;
+    while std::time::Instant::now() < deadline {
+        let _ = api.poll_events();
+        if api.relay_status() == RELAY_CURRENT {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    println!("Valve SDR: {}", if ready { "OK" } else { "FAILED" });
+    let sock = api.create_listen_socket_p2p(ds3_blaze_steam::VIRTUAL_PORT);
+    let listen_ok = sock != INVALID_LISTEN_SOCKET;
+    if listen_ok {
+        api.close_listen_socket(sock);
+    }
+    println!(
+        "ListenSocketP2P({}): {}",
+        ds3_blaze_steam::VIRTUAL_PORT,
+        if listen_ok { "OK" } else { "FAILED" }
+    );
+    let wintun_ok = beside_exe("wintun.dll").exists();
+    println!("wintun.dll: {}", if wintun_ok { "OK" } else { "MISSING" });
+    println!(
+        "Subnet: {} (host={}, guest={})",
+        ds3_blaze_steam::SUBNET_CIDR,
+        ds3_blaze_steam::HOST_IP,
+        ds3_blaze_steam::GUEST_IP
+    );
+
+    if ready && listen_ok && wintun_ok {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "steam-check reported one or more failures",
+        ))
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let result = match Cli::parse().command {
@@ -701,6 +766,19 @@ async fn main() -> ExitCode {
         Command::Reach { host, expect, name } => {
             reach_command(host, expect.unwrap_or(host), name).await
         }
+        Command::TunBridge {
+            ip,
+            peer_port,
+            parent_pid,
+            error_file,
+        } => {
+            let res = ds3_blaze_steam::wintun::run_bridge(ip, peer_port, parent_pid);
+            if let (Err(err), Some(path)) = (&res, error_file) {
+                let _ = std::fs::write(path, err.to_string());
+            }
+            res
+        }
+        Command::SteamCheck => steam_check(),
         #[cfg(feature = "research")]
         Command::Proxy(args) => printing_log(run_proxy(args.ea_redirector)).await,
         #[cfg(feature = "research")]

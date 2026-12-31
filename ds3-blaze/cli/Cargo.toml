@@ -20,6 +20,7 @@ research = ["dep:blaze-ssl-async", "dep:tdf", "dep:bytes", "dep:tokio-util", "de
 [dependencies]
 ds3-blaze-core = { path = "../core" }
 ds3-blaze-diag = { path = "../diag" }
+ds3-blaze-steam = { path = "../steam" }
 clap.workspace = true
 tokio.workspace = true
 blaze-ssl-async = { workspace = true, optional = true }

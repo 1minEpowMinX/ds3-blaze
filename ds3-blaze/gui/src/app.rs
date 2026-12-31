@@ -2,6 +2,7 @@
 //! the clicks the ui modules return to the flows, and the flows' actions to
 //! the background work.
 
+use crate::elevate;
 use crate::flow::closing::{self, Closing, Effect};
 use crate::flow::guest::{self, GuestAction, GuestFlow, GuestInput};
 use crate::flow::host::{HostAction, HostFlow, HostInput};
@@ -12,12 +13,16 @@ use crate::settings::{self, Settings};
 use crate::ui as view;
 use crate::ui::frame::Messages;
 use crate::ui::mode::{self, Folds, ModeInput};
+use crate::ui::steam::{SteamAction, SteamUi};
 use ds3_blaze_core::event::Event;
 use ds3_blaze_core::hosts;
 use ds3_blaze_core::levels::Levels;
 use ds3_blaze_core::log;
 use ds3_blaze_core::server::ServerHandle;
 use ds3_blaze_core::vpn::{self, Adapter};
+use ds3_blaze_steam::flow::TunnelRole;
+use ds3_blaze_steam::tunnel::{SteamController, SteamState};
+use ds3_blaze_steam::{GUEST_IP, HOST_IP, SUBNET_CIDR};
 use eframe::egui;
 use std::future::Future;
 use std::io;
@@ -92,6 +97,11 @@ pub struct App {
     wants_refresh: bool,
     /// When the focus last started a network check.
     refreshed: Option<Instant>,
+    /// Integrated Valve Steam Datagram Relay tunnel controller.
+    steam: Option<SteamController>,
+    steam_ui: SteamUi,
+    steam_adapter_was_ready: bool,
+    steam_name_applied: bool,
 }
 
 impl App {
@@ -126,6 +136,10 @@ impl App {
             focused: true,
             wants_refresh: false,
             refreshed: None,
+            steam: None,
+            steam_ui: SteamUi::default(),
+            steam_adapter_was_ready: false,
+            steam_name_applied: false,
         };
         #[cfg(debug_assertions)]
         let app = app.preview();
@@ -460,20 +474,24 @@ impl App {
         self.settings.mode = Some(mode);
         self.settings.own = Some(own);
         self.save();
+        let steam_guest_active = self
+            .steam
+            .as_ref()
+            .map(SteamController::snapshot)
+            .is_some_and(|s| s.adapter_ready && s.active_role == Some(TunnelRole::Guest));
         self.screen = match mode {
             Mode::Guest => {
-                let flow = GuestFlow::new(
-                    own,
-                    name,
-                    self.settings.host.unwrap_or(Ipv4Addr::UNSPECIFIED),
-                );
+                let initial_host = if steam_guest_active {
+                    Some(HOST_IP)
+                } else {
+                    self.settings.host
+                };
+                let flow = GuestFlow::new(own, name, initial_host.unwrap_or(Ipv4Addr::UNSPECIFIED));
                 Screen::Guest {
                     folds: Folds::closed(flow.steps().len()),
                     flow: Box::new(flow),
                     own,
-                    host: self
-                        .settings
-                        .host
+                    host: initial_host
                         .map(|host| host.to_string())
                         .unwrap_or_default(),
                     refused: None,
@@ -527,6 +545,40 @@ impl App {
     }
 }
 
+/// Checks whether any other network adapter on this PC already holds an address
+/// inside [`SUBNET_CIDR`].
+fn check_tunnel_subnet_conflict() -> Option<Ipv4Addr> {
+    let adapters = vpn::adapters().ok()?;
+    let ips: Vec<Ipv4Addr> = adapters
+        .into_iter()
+        .filter(|a| a.name != ds3_blaze_steam::wintun::ADAPTER_NAME)
+        .flat_map(|a| a.ipv4)
+        .collect();
+    ds3_blaze_steam::subnet_conflict(&ips)
+}
+
+/// Sanitizes a Steam persona name into a valid EA/Blaze nickname (4..=16 ASCII
+/// letters, digits, `-` or `_`), returning `None` if too short.
+fn steam_nickname(persona: &str) -> Option<String> {
+    let sanitized: String = persona
+        .trim()
+        .chars()
+        .filter_map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                Some(c)
+            } else if c.is_whitespace() {
+                Some('_')
+            } else {
+                None
+            }
+        })
+        .take(16)
+        .collect();
+    ds3_blaze_core::players::check_nickname(&sanitized)
+        .ok()
+        .map(|()| sanitized)
+}
+
 /// Returns this PC's adapters, as [`vpn::choices`] orders them, and its hosts
 /// state or the error of reading it.
 fn read_pc() -> (Vec<Adapter>, Result<hosts::State, String>) {
@@ -553,6 +605,51 @@ impl eframe::App for App {
     /// out what its clicks ask for.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.steam.is_none() {
+            let repaint_ctx = ctx.clone();
+            self.steam = Some(SteamController::spawn(
+                elevate::bridge_starter(),
+                move || repaint_ctx.request_repaint(),
+            ));
+        }
+        let steam_snap = self
+            .steam
+            .as_ref()
+            .map(SteamController::snapshot)
+            .unwrap_or_default();
+
+        // Pre-fill the in-game nickname from the Steam persona once when empty
+        // (the player can still override it freely in the start form).
+        if steam_snap.steam_state == SteamState::Ready && !self.steam_name_applied {
+            self.steam_name_applied = true;
+            if let Screen::Start(form) = &mut self.screen
+                && form.name.trim().is_empty()
+                && let Some(nick) = steam_nickname(&steam_snap.my_name)
+            {
+                form.name = nick;
+            }
+        }
+
+        // When the Wintun adapter comes up or goes down, refresh the adapter list
+        // and select the tunnel endpoint without overwriting the saved host address.
+        if steam_snap.adapter_ready != self.steam_adapter_was_ready {
+            self.steam_adapter_was_ready = steam_snap.adapter_ready;
+            if let Screen::Start(form) = &mut self.screen {
+                read_again(form);
+                if steam_snap.adapter_ready {
+                    match steam_snap.active_role {
+                        Some(TunnelRole::Host) => {
+                            form.address = Some(HOST_IP);
+                        }
+                        Some(TunnelRole::Guest) => {
+                            form.address = Some(GUEST_IP);
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+
         self.take_done(&ctx);
         match &mut self.screen {
             Screen::Guest { flow, .. } => {
@@ -569,11 +666,27 @@ impl eframe::App for App {
             errors: [self.message.as_deref(), self.save_error.as_deref()],
             command: self.message_command.as_deref(),
         };
+        let mut steam_action = None;
+        if !matches!(self.screen, Screen::Start(_)) && view::steam::active_banner(ui, &steam_snap) {
+            steam_action = Some(SteamAction::Stop);
+        }
         let (start_click, mode) = match &mut self.screen {
             Screen::Start(form) => {
-                let click = view::start::screen(ui, form, self.busy, messages)
-                    .map(|click| (click, form.name.clone(), form.address));
-                (click, ModeInput::default())
+                let (click, s_act) = view::start::screen(
+                    ui,
+                    form,
+                    self.busy,
+                    messages,
+                    &steam_snap,
+                    &mut self.steam_ui,
+                );
+                if s_act.is_some() {
+                    steam_action = s_act;
+                }
+                (
+                    click.map(|click| (click, form.name.clone(), form.address)),
+                    ModeInput::default(),
+                )
             }
             Screen::Guest {
                 flow,
@@ -587,6 +700,33 @@ impl eframe::App for App {
             ),
             Screen::Host { flow, folds } => (None, mode::host(ui, flow, folds, messages)),
         };
+        if let (Some(action), Some(steam)) = (steam_action, &self.steam) {
+            match action {
+                SteamAction::InitSteam => steam.init_steam(),
+                SteamAction::StartHost(peer_id) => {
+                    if let Some(ip) = check_tunnel_subnet_conflict() {
+                        self.steam_ui.conflict_error = Some(format!(
+                            "Another adapter already uses {ip} inside {SUBNET_CIDR}"
+                        ));
+                    } else {
+                        self.steam_ui.conflict_error = None;
+                        steam.start_host(peer_id);
+                    }
+                }
+                SteamAction::StartGuest(peer_id) => {
+                    if let Some(ip) = check_tunnel_subnet_conflict() {
+                        self.steam_ui.conflict_error = Some(format!(
+                            "Another adapter already uses {ip} inside {SUBNET_CIDR}"
+                        ));
+                    } else {
+                        self.steam_ui.conflict_error = None;
+                        steam.start_guest(peer_id);
+                    }
+                }
+                SteamAction::Stop => steam.stop(),
+                SteamAction::RefreshFriends => steam.refresh_friends(),
+            }
+        }
         self.closing_dialog(&ctx);
         match start_click {
             Some((StartClick::Mode(mode), name, Some(own))) => self.choose(mode, name, own),

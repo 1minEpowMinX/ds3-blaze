@@ -1,0 +1,17 @@
+[package]
+name = "ds3-blaze-steam"
+description = "Valve Steam Datagram Relay (SDR) + Wintun point-to-point tunnel for ds3-blaze"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }

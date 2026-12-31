@@ -4,7 +4,7 @@
 
 Each player needs their own copy of Dead Space 3, bought on Steam or in the EA App. The game is still launched through the EA App, which checks that copy; the server replaces Blaze only and does not check ownership itself. Copies that bypass the EA App are not supported.
 
-![Official co-op fails when one player is behind a strict NAT; with ds3-blaze both players share a VPN, the server runs on the host's PC, and game traffic flows directly between them](docs/images/how-it-works.svg)
+![Official co-op fails when one player is behind a strict NAT; with ds3-blaze both players share the built-in Steam SDR tunnel or a VPN, the server runs on the host's PC, and game traffic flows directly between them](docs/images/how-it-works.svg)
 
 ## Status
 
@@ -29,9 +29,20 @@ Both players extract the [release archive](#release-archive) into an empty folde
 
 **Stop hosting** or **Disconnect** points the game back at the EA servers, and closing the window offers the same. If the PC went down while the game still pointed at ds3-blaze, open the window again: the start screen offers **Restore EA servers**. Delete the folder only after that, since until then the game on that PC reaches only the ds3-blaze server, not EA's.
 
+## Steam Tunnel (Valve SDR)
+
+If both players have Steam accounts and are friends on Steam, you can skip Radmin VPN / Hamachi / Tailscale and use the optional **Steam Tunnel (Valve SDR)** card on the start screen:
+
+1. The release archive already includes the unmodified `wintun.dll` from [wintun.net](https://www.wintun.net/) (under Wintun's Prebuilt Binaries License; see `THIRD_PARTY_NOTICES`). Place `steam_api64.dll` beside `ds3-blaze.exe` — ideally from Valve's [Steamworks SDK](https://partner.steamgames.com/doc/sdk), or from another source (such as a 64-bit Steam game or [Steamworks.NET](https://github.com/rlabrecque/Steamworks.NET/releases)) as long as it is signed by Valve: open the file's **Properties → Digital Signatures** and verify the signer is **`Valve Corp.`**. It is not bundled in the repository because it is proprietary to Valve.
+2. Click **Connect to Steam** in the Steam Tunnel card (Steamworks is not initialized until you click it).
+3. The host clicks **Host via Steam (`172.31.233.1`)**, picks the friend to admit from the Steam friends list, approves the temporary Wintun adapter prompt, and then clicks **Host a game**.
+4. The guest clicks **Join friend via Steam (`172.31.233.2`)**, picks the host from the Steam friends list (or enters their SteamID64), and then clicks **Join a friend** (`172.31.233.1` is pre-filled without overwriting your saved VPN address).
+
+The tunnel uses a private `/30` subnet (`172.31.233.0/30`, MTU 1200) over Valve's Steam Datagram Relay, admits only the selected Steam friend, validates packet headers in both directions, and removes the temporary Wintun adapter when stopped or when the window closes. You can verify the setup from the command line with `ds3-blaze-cli.exe steam-check`.
+
 ## Release archive
 
-Release archives are on the repository's Releases page. Each holds the window (`ds3-blaze.exe`), the command line (`ds3-blaze-cli.exe`), this README, the license and the third-party notices.
+Release archives are on the repository's Releases page. Each holds the window (`ds3-blaze.exe`), the command line (`ds3-blaze-cli.exe`), `wintun.dll`, this README, the license and the third-party notices.
 
 GitHub Actions builds every release archive and signs a build provenance attestation for it and for both executables inside. With the [GitHub CLI](https://cli.github.com/) installed, either file can be checked against this repository's release workflow; the command fails for a file that workflow did not produce:
 

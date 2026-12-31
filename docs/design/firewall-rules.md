@@ -51,6 +51,8 @@ A declined prompt fails the hosts step only when the entry was still to be writt
 
 Stop hosting and Disconnect leave the rule: it admits only `admitted_remote`, and the copy's next start then needs no prompt for it. A copy's rule outlives its folder until another copy changes its own; [network-checks.md](../guides/network-checks.md) gives the line that removes it by hand.
 
+The optional Steam SDR tunnel (`ds3-blaze-cli.exe tun-bridge`) adds no firewall rule of its own and does not change the Wintun adapter's network category silently: its `/30` subnet is on-link (`LocalSubnet`), so the existing rules cover it, and switching the adapter to Private stays with "Fix it".
+
 ## Command line
 
 `fix program-rule` and `fix several --program-rule` carry the rule's fix; `server-rule` and `--server-rule`, their names in 0.2.0, stay as hidden `clap` aliases so scripts written for it keep working. `prepare` is what the window runs at Start and Connect.

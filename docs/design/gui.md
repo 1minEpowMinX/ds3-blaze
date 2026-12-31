@@ -12,6 +12,7 @@ This document records what each part is for and why it works the way it does. Th
 |---|---|---|
 | `core/` | `ds3-blaze-core` | the server, its events and state, the player book, the hosts file, the VPN adapters |
 | `diag/` | `ds3-blaze-diag` | the network findings and their fixes, the P2P exchange, `reach`; the protocol test in `diag/tests/protocol` |
+| `steam/` | `ds3-blaze-steam` | optional Valve Steam Datagram Relay (SDR) + Wintun point-to-point tunnel (`flow`, `steam_api`, `tunnel`, `wintun`) |
 | `cli/` | `ds3-blaze-cli` | `ds3-blaze-cli.exe`: argument parsing with `clap` derive and console output; `proxy` and `ea-check` behind the feature `research` |
 | `gui/` | `ds3-blaze-gui` | `ds3-blaze.exe`: the window, built with `eframe` |
 
@@ -91,7 +92,9 @@ The protocol test in `diag/tests/protocol` runs the game's client sequence (logi
 
 ### Start screen
 
-The start screen asks for the player's name and address on the VPN or the LAN in one card and offers the two modes as large cards below it: host a game, or join a friend.
+The start screen holds an optional **Steam Tunnel (Valve SDR)** card at the top, followed by the player's name and address on the VPN or the LAN in one card and the two modes as large cards below it: host a game, or join a friend.
+
+The Steam card stays idle at startup so VPN and LAN players never touch Steam. Clicking **Connect to Steam** dynamically loads `steam_api64.dll` (beside the executable) on a dedicated unelevated worker thread (`ds3-blaze-steam`). Both the host and the guest pick one specific Steam friend from a modal friend list (keeping the mode cards visible); the host admits only that SteamID. The worker starts `ds3-blaze-cli.exe tun-bridge` elevated through `gui/src/elevate.rs` to create the temporary Wintun adapter (`172.31.233.1/30` or `172.31.233.2/30`, MTU 1200) and forwards only validated peer-to-own IPv4 packets between the localhost UDP bridge and Valve SDR. The decisions live in the pure state machine `ds3_blaze_steam::flow::TunnelFlow`. When the adapter comes up, the start screen refreshes adapters and selects the tunnel endpoint without overwriting the guest's saved VPN host address.
 
 The player's own address is chosen here once, for both modes. Players on one router without a VPN play over their network adapter's address, so the window's texts say "the VPN or the LAN" wherever they name the network. The address chosen last, kept in the settings, is taken again while an adapter holds it, and the first address `vpn::choices` returns otherwise, so going back from a mode or opening the window again keeps a Wi-Fi address the player preferred to a VPN's. It is shown as one line with its adapter's name and "Change", which opens the list of VPN adapters and of the adapter holding the chosen address, with the others behind "Show all adapters". Without an adapter to choose, the line asks the player to connect the VPN or the network and offers "Read adapters again". When another VPN adapter is up beside the chosen one, a line under the address says that this VPN, while connected, can take over the other player's traffic.
 

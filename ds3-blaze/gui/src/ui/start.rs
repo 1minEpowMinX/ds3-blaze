@@ -5,7 +5,9 @@ use crate::flow::step::{BUSY, Button, Click, PROMPT};
 use crate::ui::copied::{self, COPIED};
 use crate::ui::frame::{self, Messages};
 use crate::ui::row;
+use crate::ui::steam::{self, SteamAction, SteamUi};
 use crate::ui::theme::{self, ACCENT, ORANGE, RED, STRONG, TEXT, WEAK};
+use ds3_blaze_steam::tunnel::SteamSnapshot;
 use eframe::egui::{
     self, Align, CursorIcon, FontId, Label, Layout, Margin, RichText, Sense, Stroke, TextStyle,
     pos2, vec2,
@@ -19,7 +21,9 @@ pub fn screen(
     form: &mut Form,
     busy: bool,
     messages: Messages,
-) -> Option<StartClick> {
+    steam_snap: &SteamSnapshot,
+    steam_ui: &mut SteamUi,
+) -> (Option<StartClick>, Option<SteamAction>) {
     egui::Panel::bottom("about")
         .frame(
             egui::Frame::new()
@@ -30,8 +34,9 @@ pub fn screen(
         .resizable(false)
         .show(ui, |ui| theme::column(ui, about));
     let mut click = None;
+    let mut steam_action = None;
     frame::central(ui, |ui| {
-        click = show(form, ui, busy);
+        (click, steam_action) = show(form, ui, busy, steam_snap, steam_ui);
         if busy {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -41,16 +46,24 @@ pub fn screen(
         }
         frame::messages(ui, messages);
     });
-    click
+    (click, steam_action)
 }
 
 /// Draws `form` and returns what a click asked for; `busy` disables
 /// "Restore EA servers" while a restore runs.
-fn show(form: &mut Form, ui: &mut egui::Ui, busy: bool) -> Option<StartClick> {
+fn show(
+    form: &mut Form,
+    ui: &mut egui::Ui,
+    busy: bool,
+    steam_snap: &SteamSnapshot,
+    steam_ui: &mut SteamUi,
+) -> (Option<StartClick>, Option<SteamAction>) {
     let mut click = None;
-    ui.add_space(24.0);
+    ui.add_space(16.0);
     ui.label(RichText::new("ds3-blaze").size(30.0).color(STRONG));
-    ui.label(RichText::new("Dead Space 3 co-op over a VPN or a LAN").color(WEAK));
+    ui.label(RichText::new("Dead Space 3 co-op over Steam SDR, a VPN or a LAN").color(WEAK));
+
+    let steam_action = steam::start_card(ui, steam_snap, steam_ui);
 
     theme::section(ui, "You");
     let mut name_problem = None;
@@ -123,7 +136,7 @@ fn show(form: &mut Form, ui: &mut egui::Ui, busy: bool) -> Option<StartClick> {
                 }
             });
     }
-    click
+    (click, steam_action)
 }
 
 /// Draws the version and the commit the window was built from, with a link
